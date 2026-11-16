@@ -142,6 +142,33 @@
       "fieldtype": "Data",
       "label": "Snapshot Row Hash",
       "reqd": 1
+    },
+    {
+      "fieldname": "booth_authorized",
+      "fieldtype": "Check",
+      "label": "Booth Authorized",
+      "default": "0",
+      "read_only": 1
+    },
+    {
+      "fieldname": "booth_token_hash",
+      "fieldtype": "Data",
+      "label": "Hashed Kiosk Activation PIN",
+      "read_only": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "booth_token_expires_at",
+      "fieldtype": "Datetime",
+      "label": "Booth Token Expiration",
+      "read_only": 1
+    },
+    {
+      "fieldname": "booth_checked_in_by",
+      "fieldtype": "Link",
+      "options": "User",
+      "label": "Polling Officer Who Issued PIN",
+      "read_only": 1
     }
   ],
   "permissions": [

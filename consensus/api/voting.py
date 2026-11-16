@@ -155,6 +155,12 @@ def get_poll_options(poll_name):
         "starts_at": poll.starts_at,
         "ends_at": poll.ends_at,
         "require_otp": bool(poll.require_otp),
+        "allow_email_auth": bool(getattr(poll, "allow_email_auth", True)),
+        "allow_telegram_auth": bool(getattr(poll, "allow_telegram_auth", False)),
+        "telegram_bot_username": getattr(poll, "telegram_bot_username", None),
+        "allow_whatsapp_auth": bool(getattr(poll, "allow_whatsapp_auth", False)),
+        "whatsapp_bot_number": getattr(poll, "whatsapp_bot_number", None),
+        "allow_sms_auth": bool(getattr(poll, "allow_sms_auth", False)),
         "approved_publication_id": pub_id,
         "publication_info": pub_info,
         "register_published": bool(poll.register_published),
@@ -169,8 +175,8 @@ def get_poll_options(poll_name):
 
 
 @frappe.whitelist(methods=["POST"])
-def send_otp(poll_name, eligibility_name=None):
-    return send_voting_otp(poll_name, eligibility_name=eligibility_name)
+def send_otp(poll_name, eligibility_name=None, channel=None):
+    return send_voting_otp(poll_name, eligibility_name=eligibility_name, channel=channel)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -268,6 +274,34 @@ def get_ballot_canonical_text(poll_name, receipt_code):
         "canonical_text": canonical,
         "ballot_hash": ballot.ballot_hash,
     }
+
+
+# ==============================================================================
+# In-Person Polling Booth & Kiosk Whitelisted APIs
+# ==============================================================================
+
+@frappe.whitelist(methods=["GET", "POST"])
+def search_booth_voters(poll_name, query=None):
+    from consensus.services.booth import search_booth_electorate
+    return search_booth_electorate(poll_name, query=query)
+
+
+@frappe.whitelist(methods=["POST"])
+def issue_booth_pin(poll_name, eligibility_name):
+    from consensus.services.booth import issue_booth_pin as _issue_pin
+    return _issue_pin(poll_name, eligibility_name)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def kiosk_activate_ballot(poll_name, pin):
+    from consensus.services.booth import activate_kiosk_ballot
+    return activate_kiosk_ballot(poll_name, pin)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def kiosk_cast_vote(poll_name, option_key, kiosk_session_token):
+    from consensus.services.booth import kiosk_cast_vote as _kiosk_cast
+    return _kiosk_cast(poll_name, option_key, kiosk_session_token)
 
 
 @frappe.whitelist(allow_guest=True, methods=["GET", "POST"])

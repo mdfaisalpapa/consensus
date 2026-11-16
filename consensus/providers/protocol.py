@@ -110,6 +110,12 @@ class ContactDestination(TypedDict):
     destination: str
 
 
+class MessageDispatchResult(TypedDict):
+    success: bool
+    channel: str
+    error: str | None
+
+
 class VoterProviderV1(Protocol):
     key: str
     api_version: str
@@ -168,3 +174,11 @@ class VoterProviderV1(Protocol):
     def get_contact_destination(self, voter_ref: str, channel: str) -> ContactDestination: ...
 
     def assert_voting_enabled(self, poll_context: PollContext) -> None: ...
+
+    def send_voter_message(
+        self,
+        voter_ref: str,
+        channel: str,
+        message_type: str,
+        payload: dict[str, Any],
+    ) -> MessageDispatchResult: ...

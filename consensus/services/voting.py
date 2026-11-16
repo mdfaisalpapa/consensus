@@ -80,7 +80,7 @@ def _assert_otp(poll, user, eligibility):
         frappe.throw("Complete OTP verification before voting.", frappe.PermissionError)
 
 
-def send_voting_otp(poll_name: str, eligibility_name: str | None = None):
+def send_voting_otp(poll_name: str, eligibility_name: str | None = None, channel: str | None = None):
     user = _user()
     poll = frappe.get_doc("Consensus Poll", poll_name)
     _assert_voting_enabled(poll)
@@ -93,6 +93,25 @@ def send_voting_otp(poll_name: str, eligibility_name: str | None = None):
     settings = frappe.get_single("Voting Integration Settings")
     if not settings.otp_enabled:
         frappe.throw("OTP delivery is disabled in Consensus settings.")
+
+    # Determine channel and validate allowance on poll
+    chosen_channel = (channel or "email").lower()
+    allowed_channels = []
+    if getattr(poll, "allow_email_auth", True):
+        allowed_channels.append("email")
+    if getattr(poll, "allow_telegram_auth", False):
+        allowed_channels.append("telegram")
+    if getattr(poll, "allow_whatsapp_auth", False):
+        allowed_channels.append("whatsapp")
+    if getattr(poll, "allow_sms_auth", False):
+        allowed_channels.append("sms")
+
+    if not allowed_channels:
+        allowed_channels = ["email"]
+
+    if chosen_channel not in allowed_channels:
+        frappe.throw(f"Channel '{chosen_channel}' is not allowed for this poll. Allowed: {', '.join(allowed_channels)}")
+
     provider = __import__("consensus.providers.registry", fromlist=["get_registered_provider"]).get_registered_provider(
         poll.snapshot_provider_key
     )
@@ -104,10 +123,7 @@ def send_voting_otp(poll_name: str, eligibility_name: str | None = None):
     ).decode("utf-8")
     if provider.api_version != eligibility.provider_api_version:
         frappe.throw("The poll's voter provider API version is unavailable.")
-    destination = provider.get_contact_destination(voter_ref, "email")
-    email = destination.get("destination") if isinstance(destination, dict) else None
-    if not email:
-        frappe.throw("The voter provider has no verified email delivery destination.")
+
     cache = frappe.cache()
     cooldown = _otp_cache_key("cooldown", poll.name, user, eligibility.voter_ref_digest)
     if cache.get_value(cooldown):
@@ -123,9 +139,38 @@ def send_voting_otp(poll_name: str, eligibility_name: str | None = None):
     cache.set_value(_otp_cache_key("pending", poll.name, user, eligibility.voter_ref_digest),
                     json.dumps({"digest": digest, "version": key_version, "attempts": 0}), expires_in_sec=OTP_TTL)
     cache.set_value(cooldown, "1", expires_in_sec=OTP_COOLDOWN)
-    frappe.sendmail(recipients=[email], subject="Your voting verification code",
-                    message=f"Your Consensus verification code is {code}. It expires in five minutes.")
-    return {"success": True, "otp_required": True}
+
+    # Dispatch via Provider if supported, otherwise fallback for email
+    dispatched = False
+    if hasattr(provider, "send_voter_message"):
+        res = provider.send_voter_message(
+            voter_ref=voter_ref,
+            channel=chosen_channel,
+            message_type="otp",
+            payload={
+                "code": code,
+                "poll_name": poll.name,
+                "poll_title": poll.title,
+                "expires_in_minutes": 5,
+            },
+        )
+        if isinstance(res, dict) and res.get("success"):
+            dispatched = True
+        elif isinstance(res, dict) and res.get("error"):
+            frappe.throw(f"Failed to dispatch OTP via {chosen_channel}: {res.get('error')}")
+
+    if not dispatched:
+        if chosen_channel == "email":
+            destination = provider.get_contact_destination(voter_ref, "email")
+            email = destination.get("destination") if isinstance(destination, dict) else None
+            if not email:
+                frappe.throw("The voter provider has no verified email delivery destination.")
+            frappe.sendmail(recipients=[email], subject="Your voting verification code",
+                            message=f"Your Consensus verification code is {code}. It expires in five minutes.")
+        else:
+            frappe.throw(f"Provider does not support message dispatch for {chosen_channel}.")
+
+    return {"success": True, "otp_required": True, "channel": chosen_channel}
 
 
 def verify_voting_otp(poll_name: str, code: str, eligibility_name: str | None = None):
@@ -181,11 +226,17 @@ def close_poll(poll_name: str):
     return {"poll": poll.name, "status": poll.status}
 
 
-def cast_vote(poll_name: str, option_name: str, idempotency_key: str, eligibility_name: str | None = None):
+def cast_vote(poll_name: str, option_name: str, idempotency_key: str, eligibility_name: str | None = None, is_booth: bool = False):
     """Insert participation and anonymous ballot in one Frappe request transaction."""
     user = _user()
     poll = frappe.get_doc("Consensus Poll", poll_name)
     _assert_voting_enabled(poll)
+
+    # Hybrid / Polling Mode Guard
+    mode = getattr(poll, "polling_mode", "Digital Online Only")
+    if not is_booth and mode == "Physical Booth Only":
+        frappe.throw("This poll is configured for physical polling booth voting only.", frappe.ValidationError)
+
     _locked_row("Consensus Poll", poll.name)
     poll.reload()
     eligibility = _eligible(poll.name, user, eligibility_name=eligibility_name, lock=True)
@@ -265,11 +316,62 @@ def cast_vote(poll_name: str, option_name: str, idempotency_key: str, eligibilit
                 _otp_cache_key("verified", poll.name, user, eligibility.voter_ref_digest)
             )
         )
+
+    # Dispatch Zero-Knowledge Cast Push Notification if configured
+    if getattr(poll, "send_cast_confirmation", True):
+        _dispatch_cast_notification(poll, eligibility, cast_on)
+
     return {
         "success": True, "recovered": False, "poll": poll.name,
         "receipt_code": receipt_code, "voting_weight": weight,
         "cast_on": cast_on, "ballot_hash": ballot_hash_value,
     }
+
+
+def _dispatch_cast_notification(poll, eligibility, cast_on):
+    """Enqueues zero-knowledge notification to voter out-of-band channels."""
+    try:
+        provider = __import__("consensus.providers.registry", fromlist=["get_registered_provider"]).get_registered_provider(
+            poll.snapshot_provider_key
+        )
+        if hasattr(provider, "send_voter_message"):
+            voter_ref = decrypt_protected_value(
+                eligibility.encrypted_voter_reference, eligibility.reference_nonce,
+                "provider_reference_encryption", eligibility.reference_key_version,
+                poll_name=poll.name, provider_key=eligibility.provider_key,
+                voter_ref_digest=eligibility.voter_ref_digest,
+            ).decode("utf-8")
+
+            # Notification payload is STRICTLY ZERO-KNOWLEDGE: no option, no receipt code
+            payload = {
+                "poll_name": poll.name,
+                "poll_title": poll.title,
+                "cast_on": str(cast_on),
+                "notice": "A vote has been successfully cast and recorded in the cryptographic ledger for your account.",
+            }
+
+            channels = []
+            if getattr(poll, "allow_email_auth", True):
+                channels.append("email")
+            if getattr(poll, "allow_telegram_auth", False):
+                channels.append("telegram")
+            if getattr(poll, "allow_whatsapp_auth", False):
+                channels.append("whatsapp")
+            if getattr(poll, "allow_sms_auth", False):
+                channels.append("sms")
+
+            for ch in channels:
+                frappe.db.after_commit.add(
+                    lambda ch=ch: provider.send_voter_message(
+                        voter_ref=voter_ref,
+                        channel=ch,
+                        message_type="cast_confirmation",
+                        payload=payload,
+                    )
+                )
+    except Exception:
+        # Cast notification failures must never roll back a validly committed anonymous ballot
+        frappe.log_error(title=f"Cast confirmation notification failed for {poll.name}")
 
 
 def get_my_vote(poll_name: str, idempotency_key: str, eligibility_name: str | None = None):

@@ -51,19 +51,25 @@
     };
 
     const getIdempotencyKey = (poll, eligName) => {
-        const storageKey = "consensus-idem:" + poll + (eligName ? ":" + eligName : "");
-        let value = sessionStorage.getItem(storageKey);
+        const user = frappe.session ? frappe.session.user : "guest";
+        const storageKey = `consensus-idem:${user}:${poll}${eligName ? ":" + eligName : ""}`;
+        let value = localStorage.getItem(storageKey) || sessionStorage.getItem(storageKey);
         if (!value) {
             const bytes = crypto.getRandomValues(new Uint8Array(32));
             value = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+            localStorage.setItem(storageKey, value);
             sessionStorage.setItem(storageKey, value);
+        } else {
+            // Ensure synced across both storages
+            localStorage.setItem(storageKey, value);
         }
         return value;
     };
 
     const getStoredKey = (poll, eligName) => {
-        const storageKey = "consensus-idem:" + poll + (eligName ? ":" + eligName : "");
-        return sessionStorage.getItem(storageKey);
+        const user = frappe.session ? frappe.session.user : "guest";
+        const storageKey = `consensus-idem:${user}:${poll}${eligName ? ":" + eligName : ""}`;
+        return localStorage.getItem(storageKey) || sessionStorage.getItem(storageKey);
     };
 
     const formatDate = (dateStr) => {
@@ -345,7 +351,47 @@
                         ${poll.require_otp ? `
                             <div class="bg-light p-3 border rounded mb-3" id="otp-section">
                                 <h6 class="font-weight-bold mb-2">Two-Factor Authentication Required</h6>
-                                <p class="small text-muted mb-2">A verification code must be delivered to your registered resident email/phone before casting.</p>
+                                <p class="small text-muted mb-2">Choose your preferred channel to receive your 6-digit verification code before casting:</p>
+                                
+                                <div class="d-flex flex-wrap gap-2 mb-3" id="otp-channel-selector">
+                                    ${poll.allow_email_auth !== false ? `
+                                        <div class="custom-control custom-radio custom-control-inline mr-3">
+                                            <input type="radio" id="channel_email" name="otp_channel" value="email" class="custom-control-input" checked>
+                                            <label class="custom-control-label small font-weight-bold" for="channel_email">✉️ Registered Email</label>
+                                        </div>
+                                    ` : ""}
+                                    ${poll.allow_telegram_auth ? `
+                                        <div class="custom-control custom-radio custom-control-inline mr-3">
+                                            <input type="radio" id="channel_telegram" name="otp_channel" value="telegram" class="custom-control-input" ${poll.allow_email_auth === false ? "checked" : ""}>
+                                            <label class="custom-control-label small font-weight-bold" for="channel_telegram">
+                                                ✈️ Telegram Bot ${poll.telegram_bot_username ? `(${poll.telegram_bot_username})` : ""}
+                                            </label>
+                                        </div>
+                                    ` : ""}
+                                    ${poll.allow_whatsapp_auth ? `
+                                        <div class="custom-control custom-radio custom-control-inline mr-3">
+                                            <input type="radio" id="channel_whatsapp" name="otp_channel" value="whatsapp" class="custom-control-input">
+                                            <label class="custom-control-label small font-weight-bold" for="channel_whatsapp">
+                                                💬 WhatsApp ${poll.whatsapp_bot_number ? `(${poll.whatsapp_bot_number})` : ""}
+                                            </label>
+                                        </div>
+                                    ` : ""}
+                                    ${poll.allow_sms_auth ? `
+                                        <div class="custom-control custom-radio custom-control-inline">
+                                            <input type="radio" id="channel_sms" name="otp_channel" value="sms" class="custom-control-input">
+                                            <label class="custom-control-label small font-weight-bold" for="channel_sms">📱 SMS</label>
+                                        </div>
+                                    ` : ""}
+                                </div>
+
+                                ${poll.allow_telegram_auth && poll.telegram_bot_username ? `
+                                    <div class="mb-2" id="telegram-helper-box" style="display: none;">
+                                        <a href="https://t.me/${poll.telegram_bot_username.replace('@', '')}" target="_blank" rel="noopener" class="btn btn-outline-info btn-xs py-1 px-2 font-weight-bold">
+                                            ↗ Open @${poll.telegram_bot_username.replace('@', '')} in Telegram
+                                        </a>
+                                    </div>
+                                ` : ""}
+
                                 <div class="form-inline mb-2">
                                     <button type="button" id="btn-send-otp" class="btn btn-outline-primary btn-sm mr-2">Send Verification Code</button>
                                     <input type="text" id="otp-input" class="form-control form-control-sm mr-2" placeholder="Enter 6-digit code" inputmode="numeric" style="max-width: 160px;">
@@ -520,6 +566,17 @@
             });
         });
 
+        // OTP channel radio change handler
+        const channelRadios = document.querySelectorAll("input[name=otp_channel]");
+        channelRadios.forEach((r) => {
+            r.addEventListener("change", () => {
+                const helper = $("telegram-helper-box");
+                if (helper) {
+                    helper.style.display = (r.value === "telegram" && r.checked) ? "block" : "none";
+                }
+            });
+        });
+
         // OTP handlers
         const sendOtpBtn = $("btn-send-otp");
         if (sendOtpBtn) {
@@ -527,9 +584,14 @@
                 const statusNode = $("otp-status");
                 statusNode.textContent = "Sending verification code…";
                 statusNode.className = "small text-muted mt-1";
+                const selectedChannel = document.querySelector("input[name=otp_channel]:checked")?.value || "email";
                 try {
-                    await call("send_otp", { poll_name: poll.poll, eligibility_name: state.activeEligibility?.name });
-                    statusNode.textContent = "✅ Verification code sent to your registered contact.";
+                    await call("send_otp", {
+                        poll_name: poll.poll,
+                        eligibility_name: state.activeEligibility?.name,
+                        channel: selectedChannel,
+                    });
+                    statusNode.textContent = `✅ Verification code sent via ${selectedChannel.toUpperCase()}.`;
                     statusNode.className = "small text-success mt-1";
                 } catch (e) {
                     statusNode.textContent = "❌ " + e.message;

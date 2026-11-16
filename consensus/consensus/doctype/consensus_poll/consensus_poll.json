@@ -9,6 +9,10 @@
   "sort_order": "DESC",
   "fields": [
     {
+      "fieldtype": "Section Break",
+      "label": "Poll Overview"
+    },
+    {
       "fieldname": "naming_series",
       "fieldtype": "Select",
       "label": "Series",
@@ -33,17 +37,7 @@
       "in_list_view": 1
     },
     {
-      "fieldname": "ballot_privacy",
-      "fieldtype": "Select",
-      "label": "Ballot Privacy",
-      "options": "Secret Ballot\nOpen Ballot (Roll-Call)",
-      "default": "Secret Ballot",
-      "in_list_view": 1
-    },
-    {
-      "fieldname": "description",
-      "fieldtype": "Text Editor",
-      "label": "Description"
+      "fieldtype": "Column Break"
     },
     {
       "fieldname": "status",
@@ -55,9 +49,16 @@
       "in_list_view": 1
     },
     {
-      "fieldname": "dates_section",
+      "fieldname": "ballot_privacy",
+      "fieldtype": "Select",
+      "label": "Ballot Privacy",
+      "options": "Secret Ballot\nOpen Ballot (Roll-Call)",
+      "default": "Secret Ballot",
+      "in_list_view": 1
+    },
+    {
       "fieldtype": "Section Break",
-      "label": "Voting Period"
+      "label": "Voting Window"
     },
     {
       "fieldname": "starts_at",
@@ -66,15 +67,131 @@
       "reqd": 1
     },
     {
+      "fieldtype": "Column Break"
+    },
+    {
       "fieldname": "ends_at",
       "fieldtype": "Datetime",
       "label": "Voting Ends",
       "reqd": 1
     },
     {
-      "fieldname": "scope_section",
       "fieldtype": "Section Break",
-      "label": "Voting Scope"
+      "label": "Description & Instructions",
+      "collapsible": 1
+    },
+    {
+      "fieldname": "description",
+      "fieldtype": "Text Editor",
+      "label": "Description"
+    },
+    {
+      "fieldtype": "Section Break",
+      "label": "Polling Mode & Channel Configuration"
+    },
+    {
+      "fieldname": "polling_mode",
+      "fieldtype": "Select",
+      "label": "Polling Mode",
+      "options": "Digital Online Only\nPhysical Booth Only\nHybrid (Digital & Physical Booth)",
+      "default": "Digital Online Only",
+      "in_list_view": 1
+    },
+    {
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "allow_booth_voting",
+      "fieldtype": "Check",
+      "label": "Enable Physical Booth Kiosk Voting",
+      "default": "0",
+      "depends_on": "eval:in_list(['Physical Booth Only', 'Hybrid (Digital & Physical Booth)'], doc.polling_mode)"
+    },
+    {
+      "fieldtype": "Section Break",
+      "label": "Physical Booth & Kiosk Settings"
+    },
+    {
+      "fieldname": "booth_pin_ttl_minutes",
+      "fieldtype": "Int",
+      "label": "Booth Activation PIN Validity (Minutes)",
+      "default": "10",
+      "depends_on": "eval:doc.allow_booth_voting"
+    },
+    {
+      "fieldname": "enable_thermal_receipt",
+      "fieldtype": "Check",
+      "label": "Enable Anonymous Thermal Paper Slip Printing (VVPAT)",
+      "default": "1",
+      "depends_on": "eval:doc.allow_booth_voting"
+    },
+    {
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "kiosk_auto_reset_seconds",
+      "fieldtype": "Int",
+      "label": "Kiosk Auto-Reset Timeout (Seconds)",
+      "default": "10",
+      "depends_on": "eval:doc.allow_booth_voting"
+    },
+    {
+      "fieldtype": "Section Break",
+      "label": "Voter Authentication & Omnichannel Channels"
+    },
+    {
+      "fieldname": "require_otp",
+      "fieldtype": "Check",
+      "label": "Require OTP"
+    },
+    {
+      "fieldname": "send_cast_confirmation",
+      "fieldtype": "Check",
+      "label": "Send Instant Zero-Knowledge Cast Push Notification",
+      "default": "1"
+    },
+    {
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "allow_email_auth",
+      "fieldtype": "Check",
+      "label": "Allow Email Authorization",
+      "default": "1"
+    },
+    {
+      "fieldname": "allow_telegram_auth",
+      "fieldtype": "Check",
+      "label": "Allow Telegram Bot Authorization",
+      "default": "0"
+    },
+    {
+      "fieldname": "telegram_bot_username",
+      "fieldtype": "Data",
+      "label": "Telegram Bot Username (@username)",
+      "depends_on": "eval:doc.allow_telegram_auth"
+    },
+    {
+      "fieldname": "allow_whatsapp_auth",
+      "fieldtype": "Check",
+      "label": "Allow WhatsApp Bot Authorization",
+      "default": "0"
+    },
+    {
+      "fieldname": "whatsapp_bot_number",
+      "fieldtype": "Data",
+      "label": "WhatsApp Bot Phone Number",
+      "depends_on": "eval:doc.allow_whatsapp_auth"
+    },
+    {
+      "fieldname": "allow_sms_auth",
+      "fieldtype": "Check",
+      "label": "Allow SMS Authorization",
+      "default": "0"
+    },
+    {
+      "fieldtype": "Section Break",
+      "label": "Electorate Scope & Provider Configuration"
     },
     {
       "fieldname": "provider_key",
@@ -87,6 +204,31 @@
       "fieldtype": "Data",
       "label": "Provider API Version",
       "read_only": 1
+    },
+    {
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "approved_publication_id",
+      "fieldtype": "Data",
+      "label": "Approved Electorate Publication ID",
+      "read_only": 1
+    },
+    {
+      "fieldname": "approved_publication_version",
+      "fieldtype": "Int",
+      "label": "Approved Electorate Publication Version",
+      "read_only": 1
+    },
+    {
+      "fieldname": "approved_electorate_content_hash",
+      "fieldtype": "Data",
+      "label": "Approved Electorate Content Hash",
+      "read_only": 1
+    },
+    {
+      "fieldtype": "Section Break",
+      "label": "Scope Selections & Eligibility Rules"
     },
     {
       "fieldname": "scope_selections",
@@ -102,10 +244,12 @@
       "default": "Any"
     },
     {
-      "fieldname": "scope_conditions",
-      "fieldtype": "Code",
-      "label": "Provider Scope Conditions",
-      "options": "JSON"
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "rule_key",
+      "fieldtype": "Data",
+      "label": "Provider Eligibility Rule"
     },
     {
       "fieldname": "scope_conditions_operator",
@@ -115,9 +259,18 @@
       "default": "All"
     },
     {
-      "fieldname": "rule_key",
-      "fieldtype": "Data",
-      "label": "Provider Eligibility Rule"
+      "fieldtype": "Section Break",
+      "label": "Advanced Scope & Rule Overrides (JSON)",
+      "collapsible": 1
+    },
+    {
+      "fieldname": "scope_conditions",
+      "fieldtype": "Code",
+      "label": "Provider Scope Conditions",
+      "options": "JSON"
+    },
+    {
+      "fieldtype": "Column Break"
     },
     {
       "fieldname": "rule_config",
@@ -126,9 +279,84 @@
       "options": "JSON"
     },
     {
-      "fieldname": "snapshot_section",
       "fieldtype": "Section Break",
-      "label": "Frozen Snapshot Metadata"
+      "label": "Results & Verification Settings"
+    },
+    {
+      "fieldname": "result_visibility",
+      "fieldtype": "Select",
+      "label": "Result Visibility",
+      "options": "After Closing\nImmediately\nManual",
+      "default": "After Closing"
+    },
+    {
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "publish_anonymous_register",
+      "fieldtype": "Check",
+      "label": "Publish Anonymous Ballot Register"
+    },
+    {
+      "fieldtype": "Section Break",
+      "label": "Turnout & Certification Status",
+      "collapsible": 1
+    },
+    {
+      "fieldname": "eligible_voter_count",
+      "fieldtype": "Int",
+      "label": "Eligible Voters",
+      "read_only": 1
+    },
+    {
+      "fieldname": "ballots_cast_count",
+      "fieldtype": "Int",
+      "label": "Ballots Cast",
+      "read_only": 1
+    },
+    {
+      "fieldname": "turnout_percentage",
+      "fieldtype": "Percent",
+      "label": "Voter Turnout (%)",
+      "read_only": 1
+    },
+    {
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "results_published",
+      "fieldtype": "Check",
+      "label": "Results Published",
+      "read_only": 1
+    },
+    {
+      "fieldname": "results_published_on",
+      "fieldtype": "Datetime",
+      "label": "Results Published On",
+      "read_only": 1
+    },
+    {
+      "fieldname": "register_published",
+      "fieldtype": "Check",
+      "label": "Register Published",
+      "read_only": 1
+    },
+    {
+      "fieldname": "published_on",
+      "fieldtype": "Datetime",
+      "label": "Published On",
+      "read_only": 1
+    },
+    {
+      "fieldname": "register_hash",
+      "fieldtype": "Data",
+      "label": "Published Register SHA-256",
+      "read_only": 1
+    },
+    {
+      "fieldtype": "Section Break",
+      "label": "Cryptographic Snapshot & Frozen Audit Trail",
+      "collapsible": 1
     },
     {
       "fieldname": "snapshot_state",
@@ -157,9 +385,110 @@
       "read_only": 1
     },
     {
+      "fieldname": "snapshot_created_by",
+      "fieldtype": "Link",
+      "label": "Snapshot Created By",
+      "options": "User",
+      "read_only": 1
+    },
+    {
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "eligibility_snapshot_hash",
+      "fieldtype": "Data",
+      "label": "Eligibility Snapshot Hash",
+      "read_only": 1
+    },
+    {
+      "fieldname": "snapshot_scope_hash",
+      "fieldtype": "Data",
+      "label": "Scope Snapshot Hash",
+      "read_only": 1
+    },
+    {
+      "fieldname": "snapshot_option_hash",
+      "fieldtype": "Data",
+      "label": "Option Snapshot Hash",
+      "read_only": 1
+    },
+    {
+      "fieldtype": "Section Break",
+      "label": "Cryptographic Key Versions",
+      "collapsible": 1
+    },
+    {
+      "fieldname": "snapshot_voter_hmac_key_version",
+      "fieldtype": "Data",
+      "label": "Voter HMAC Key Version",
+      "read_only": 1
+    },
+    {
+      "fieldname": "snapshot_idempotency_hmac_key_version",
+      "fieldtype": "Data",
+      "label": "Idempotency HMAC Key Version",
+      "read_only": 1
+    },
+    {
+      "fieldname": "snapshot_identity_hmac_key_version",
+      "fieldtype": "Data",
+      "label": "Identity Commitment HMAC Key Version",
+      "read_only": 1
+    },
+    {
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "snapshot_reference_encryption_key_version",
+      "fieldtype": "Data",
+      "label": "Reference Encryption Key Version",
+      "read_only": 1
+    },
+    {
+      "fieldname": "snapshot_identity_encryption_key_version",
+      "fieldtype": "Data",
+      "label": "Identity Encryption Key Version",
+      "read_only": 1
+    },
+    {
+      "fieldname": "snapshot_signing_key_version",
+      "fieldtype": "Data",
+      "label": "Receipt Signing Key Version",
+      "read_only": 1
+    },
+    {
+      "fieldtype": "Section Break",
+      "label": "Frozen Poll & Provider Metadata",
+      "collapsible": 1
+    },
+    {
+      "fieldname": "frozen_title",
+      "fieldtype": "Data",
+      "label": "Frozen Poll Title",
+      "read_only": 1
+    },
+    {
+      "fieldname": "frozen_poll_type_label",
+      "fieldtype": "Data",
+      "label": "Frozen Poll Type Label",
+      "read_only": 1
+    },
+    {
+      "fieldname": "snapshot_poll_type_label",
+      "fieldtype": "Data",
+      "label": "Frozen Poll Type Label",
+      "read_only": 1
+    },
+    {
       "fieldname": "snapshot_poll_type_key",
       "fieldtype": "Data",
       "label": "Snapshot Poll Type",
+      "read_only": 1
+    },
+    {
+      "fieldname": "snapshot_poll_type_configuration_version",
+      "fieldtype": "Data",
+      "label": "Poll Type Configuration Version",
       "read_only": 1
     },
     {
@@ -167,6 +496,9 @@
       "fieldtype": "Data",
       "label": "Poll Type Configuration Hash",
       "read_only": 1
+    },
+    {
+      "fieldtype": "Column Break"
     },
     {
       "fieldname": "snapshot_provider_key",
@@ -199,6 +531,11 @@
       "read_only": 1
     },
     {
+      "fieldtype": "Section Break",
+      "label": "Canonical Frozen Artifacts (JSON)",
+      "collapsible": 1
+    },
+    {
       "fieldname": "snapshot_scope_json",
       "fieldtype": "Code",
       "label": "Canonical Scope Snapshot",
@@ -206,189 +543,13 @@
       "read_only": 1
     },
     {
+      "fieldtype": "Column Break"
+    },
+    {
       "fieldname": "snapshot_rule_config_json",
       "fieldtype": "Code",
       "label": "Canonical Rule Configuration",
       "options": "JSON",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_voter_hmac_key_version",
-      "fieldtype": "Data",
-      "label": "Voter HMAC Key Version",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_idempotency_hmac_key_version",
-      "fieldtype": "Data",
-      "label": "Idempotency HMAC Key Version",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_identity_hmac_key_version",
-      "fieldtype": "Data",
-      "label": "Identity Commitment HMAC Key Version",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_reference_encryption_key_version",
-      "fieldtype": "Data",
-      "label": "Reference Encryption Key Version",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_identity_encryption_key_version",
-      "fieldtype": "Data",
-      "label": "Identity Encryption Key Version",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_signing_key_version",
-      "fieldtype": "Data",
-      "label": "Receipt Signing Key Version",
-      "read_only": 1
-    },
-    {
-      "fieldname": "eligible_voter_count",
-      "fieldtype": "Int",
-      "label": "Eligible Voters",
-      "read_only": 1
-    },
-    {
-      "fieldname": "ballots_cast_count",
-      "fieldtype": "Int",
-      "label": "Ballots Cast",
-      "read_only": 1
-    },
-    {
-      "fieldname": "turnout_percentage",
-      "fieldtype": "Percent",
-      "label": "Voter Turnout (%)",
-      "read_only": 1
-    },
-    {
-      "fieldname": "eligibility_snapshot_hash",
-      "fieldtype": "Data",
-      "label": "Eligibility Snapshot Hash",
-      "read_only": 1
-    },
-    {
-      "fieldname": "settings_section",
-      "fieldtype": "Section Break",
-      "label": "Voting Settings"
-    },
-    {
-      "fieldname": "require_otp",
-      "fieldtype": "Check",
-      "label": "Require OTP"
-    },
-    {
-      "fieldname": "result_visibility",
-      "fieldtype": "Select",
-      "label": "Result Visibility",
-      "options": "After Closing\nImmediately\nManual",
-      "default": "After Closing"
-    },
-    {
-      "fieldname": "publish_anonymous_register",
-      "fieldtype": "Check",
-      "label": "Publish Anonymous Ballot Register"
-    },
-    {
-      "fieldname": "register_published",
-      "fieldtype": "Check",
-      "label": "Register Published",
-      "read_only": 1
-    },
-    {
-      "fieldname": "register_hash",
-      "fieldtype": "Data",
-      "label": "Published Register SHA-256",
-      "read_only": 1
-    },
-    {
-      "fieldname": "published_on",
-      "fieldtype": "Datetime",
-      "label": "Published On",
-      "read_only": 1
-    },
-    {
-      "fieldname": "frozen_title",
-      "fieldtype": "Data",
-      "label": "Frozen Poll Title",
-      "read_only": 1
-    },
-    {
-      "fieldname": "frozen_poll_type_label",
-      "fieldtype": "Data",
-      "label": "Frozen Poll Type Label",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_scope_hash",
-      "fieldtype": "Data",
-      "label": "Scope Snapshot Hash",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_option_hash",
-      "fieldtype": "Data",
-      "label": "Option Snapshot Hash",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_identity_hmac_key_version",
-      "fieldtype": "Data",
-      "label": "Identity HMAC Version",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_created_by",
-      "fieldtype": "Link",
-      "label": "Snapshot Created By",
-      "options": "User",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_poll_type_label",
-      "fieldtype": "Data",
-      "label": "Frozen Poll Type Label",
-      "read_only": 1
-    },
-    {
-      "fieldname": "results_published",
-      "fieldtype": "Check",
-      "label": "Results Published",
-      "read_only": 1
-    },
-    {
-      "fieldname": "results_published_on",
-      "fieldtype": "Datetime",
-      "label": "Results Published On",
-      "read_only": 1
-    },
-    {
-      "fieldname": "snapshot_poll_type_configuration_version",
-      "fieldtype": "Data",
-      "label": "Poll Type Configuration Version",
-      "read_only": 1
-    },
-    {
-      "fieldname": "approved_publication_id",
-      "fieldtype": "Data",
-      "label": "Approved Electorate Publication ID",
-      "read_only": 1
-    },
-    {
-      "fieldname": "approved_publication_version",
-      "fieldtype": "Int",
-      "label": "Approved Electorate Publication Version",
-      "read_only": 1
-    },
-    {
-      "fieldname": "approved_electorate_content_hash",
-      "fieldtype": "Data",
-      "label": "Approved Electorate Content Hash",
       "read_only": 1
     }
   ],

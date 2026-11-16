@@ -2,7 +2,7 @@
 
 import frappe
 
-CONSENSUS_ROLES = ("Consensus Administrator", "Consensus Eligibility Officer")
+CONSENSUS_ROLES = ("Consensus Administrator", "Consensus Eligibility Officer", "Consensus Polling Officer")
 
 
 def after_install():

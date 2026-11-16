@@ -32,18 +32,35 @@ class ConsensusPoll(Document):
             frappe.throw("Voting end time must be later than voting start time.")
         if self.status == "Open" and self.snapshot_state != "Complete":
             frappe.throw("A poll cannot open before its eligibility snapshot is complete.")
-        if self.poll_type and not self.ballot_privacy:
-            self.ballot_privacy = frappe.db.get_value("Consensus Poll Type", self.poll_type, "ballot_privacy") or "Secret Ballot"
+        if not self.ballot_privacy:
+            self.ballot_privacy = "Secret Ballot"
         if self.poll_type and not frappe.db.get_value("Consensus Poll Type", self.poll_type, "enabled"):
             frappe.throw("Select an enabled Consensus Poll Type.")
         if self.require_otp and not frappe.get_single("Voting Integration Settings").otp_enabled:
             frappe.throw("OTP is not enabled in Voting Integration Settings.")
+        if self.require_otp:
+            # If none explicitly checked, default email to True
+            if not any((
+                getattr(self, "allow_email_auth", False),
+                getattr(self, "allow_telegram_auth", False),
+                getattr(self, "allow_whatsapp_auth", False),
+                getattr(self, "allow_sms_auth", False),
+            )):
+                self.allow_email_auth = 1
+        if self.allow_booth_voting:
+            if not self.booth_pin_ttl_minutes or self.booth_pin_ttl_minutes < 1:
+                self.booth_pin_ttl_minutes = 10
+            if not self.kiosk_auto_reset_seconds or self.kiosk_auto_reset_seconds < 3:
+                self.kiosk_auto_reset_seconds = 10
         original = self.get_doc_before_save()
         if original and original.snapshot_state == "Complete":
             frozen_fields = ("title", "description", "poll_type", "ballot_privacy", "provider_key", "provider_api_version",
                 "starts_at", "ends_at", "scope_selections", "scope_selection_operator",
                 "scope_conditions", "scope_conditions_operator", "rule_key", "rule_config",
-                "require_otp", "result_visibility", "publish_anonymous_register")
+                "require_otp", "allow_email_auth", "allow_telegram_auth", "telegram_bot_username",
+                "allow_whatsapp_auth", "whatsapp_bot_number", "allow_sms_auth", "send_cast_confirmation",
+                "polling_mode", "allow_booth_voting", "booth_pin_ttl_minutes", "enable_thermal_receipt",
+                "kiosk_auto_reset_seconds", "result_visibility", "publish_anonymous_register")
             def frozen_value(document, field):
                 value = document.get(field)
                 if field == "scope_selections":

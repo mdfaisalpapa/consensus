@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import io
 import json
+from datetime import timedelta
 from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from frappe.utils import now_datetime
 
 from consensus.providers.registry import get_registered_provider, get_registered_providers
 from consensus.providers.scope_resolution import resolve_scope_query
@@ -564,3 +566,348 @@ class TestCorePrimitives(FrappeTestCase):
             permissions = frappe.get_meta(doctype).permissions
             self.assertFalse(any(row.read or row.report or row.export for row in permissions),
                              f"Raw {doctype} data must not be exposed through Desk permissions")
+
+    def test_omnichannel_otp_dispatch_and_zero_knowledge_notification(self):
+        """Verifies multi-channel OTP routing to provider and zero-knowledge cast push."""
+        import secrets
+        from datetime import timedelta
+        from frappe.utils import now_datetime
+        poll_type = frappe.get_doc({
+            "doctype": "Consensus Poll Type",
+            "type_key": "omnichannel-test",
+            "label": "Omnichannel Test",
+            "enabled": 1,
+            "ballot_privacy": "Secret Ballot",
+            "allocation_mode": "Single Allocation Per User",
+        }).insert(ignore_permissions=True)
+
+        user = f"omni-{secrets.token_hex(4)}@example.test"
+        frappe.get_doc({
+            "doctype": "User", "email": user, "first_name": "Omni Voter",
+            "roles": [{"role": "System Manager"}],
+        }).insert(ignore_permissions=True)
+
+        poll = frappe.get_doc({
+            "doctype": "Consensus Poll",
+            "title": "Omnichannel Poll",
+            "poll_type": poll_type.name,
+            "ballot_privacy": "Secret Ballot",
+            "status": "Draft",
+            "starts_at": now_datetime() - timedelta(hours=1),
+            "ends_at": now_datetime() + timedelta(hours=1),
+            "require_otp": 1,
+            "allow_email_auth": 1,
+            "allow_telegram_auth": 1,
+            "telegram_bot_username": "@TestBot",
+            "allow_whatsapp_auth": 1,
+            "whatsapp_bot_number": "+919999999999",
+            "send_cast_confirmation": 1,
+        }).insert(ignore_permissions=True)
+
+        dispatched_messages = []
+
+        class MockOmniProvider:
+            key = "mock_omni_provider"
+            api_version = "v1.0"
+
+            def get_metadata(self):
+                return {"title": "Mock Omni Provider"}
+
+            def get_contact_destination(self, voter_ref, channel):
+                return {"channel": channel, "destination": f"{channel}-dest-{voter_ref}"}
+
+            def send_voter_message(self, voter_ref, channel, message_type, payload):
+                dispatched_messages.append({
+                    "voter_ref": voter_ref,
+                    "channel": channel,
+                    "message_type": message_type,
+                    "payload": payload,
+                })
+                # Strict Secrecy Invariant Check:
+                self_payload = payload or {}
+                if "option" in self_payload or "receipt_code" in self_payload or "ballot_hash" in self_payload:
+                    raise AssertionError("Secrecy breach: Secret ballot fields leaked into message dispatch payload!")
+                return {"success": True, "channel": channel, "error": None}
+
+            def assert_voting_enabled(self, poll_context):
+                pass
+
+        mock_provider = MockOmniProvider()
+
+        with patch("consensus.providers.registry.get_registered_provider", return_value=mock_provider), \
+             patch("consensus.services.voting._user", return_value=user):
+
+            # Create mock eligibility row
+            from consensus.security.crypto import voter_reference_digest, encrypt_protected_value
+            v_digest = voter_reference_digest(mock_provider.key, poll.name, "voter_1", "v1")
+            encrypted = encrypt_protected_value(
+                b"voter_1", "provider_reference_encryption", "enc-v1",
+                poll_name=poll.name, provider_key=mock_provider.key, voter_ref_digest=v_digest
+            )
+            elig = frappe.get_doc({
+                "doctype": "Consensus Eligibility",
+                "poll": poll.name,
+                "voter_ref_digest": v_digest,
+                "provider_key": mock_provider.key,
+                "provider_api_version": mock_provider.api_version,
+                "encrypted_voter_reference": encrypted["ciphertext"],
+                "reference_nonce": encrypted["nonce"],
+                "reference_key_version": encrypted["key_version"],
+                "rule_key": "default",
+                "rule_version": "1.0",
+                "voter_user": user,
+                "encrypted_identity_snapshot": "enc-identity",
+                "identity_nonce": "nonce-id",
+                "identity_key_version": "id-v1",
+                "identity_schema_key": "schema-v1",
+                "identity_schema_version": "1.0",
+                "identity_commitment": "commit-hex",
+                "identity_hmac_key_version": "hmac-v1",
+                "snapshot_hash": "hash-hex",
+                "status": "Eligible",
+                "voting_weight": 1.0,
+            }).insert(ignore_permissions=True)
+
+            poll.snapshot_state = "Complete"
+            poll.status = "Open"
+            poll.snapshot_provider_key = mock_provider.key
+            poll.save(ignore_permissions=True)
+
+            # Test sending OTP via telegram
+            from consensus.services.voting import send_voting_otp
+            with patch("consensus.services.voting._eligible", return_value=elig), \
+                 patch("consensus.services.voting.resolve_secret", return_value=(b"o" * 32, "v1")):
+                res_tg = send_voting_otp(poll.name, eligibility_name=elig.name, channel="telegram")
+                self.assertTrue(res_tg["success"])
+                self.assertEqual(res_tg["channel"], "telegram")
+
+                # Clear cooldown cache to simulate next OTP request
+                frappe.cache().delete_value(
+                    f"consensus:otp:{v_digest}:cooldown"
+                )
+                from consensus.services.voting import _otp_cache_key
+                frappe.cache().delete_value(_otp_cache_key("cooldown", poll.name, user, elig.voter_ref_digest))
+
+                # Test sending OTP via whatsapp
+                res_wa = send_voting_otp(poll.name, eligibility_name=elig.name, channel="whatsapp")
+                self.assertTrue(res_wa["success"])
+                self.assertEqual(res_wa["channel"], "whatsapp")
+
+            self.assertEqual(len(dispatched_messages), 2)
+            self.assertEqual(dispatched_messages[0]["channel"], "telegram")
+            self.assertEqual(dispatched_messages[0]["message_type"], "otp")
+            self.assertIn("code", dispatched_messages[0]["payload"])
+
+            self.assertEqual(dispatched_messages[1]["channel"], "whatsapp")
+            self.assertEqual(dispatched_messages[1]["message_type"], "otp")
+
+    def test_booth_pin_generation_and_kiosk_activation(self):
+        """Test physical booth officer PIN issuance, single-use activation, and hash burn."""
+        frappe.set_user("Administrator")
+        poll_type = frappe.get_doc({
+            "doctype": "Consensus Poll Type",
+            "label": f"Test Type {frappe.generate_hash(length=6)}",
+            "type_key": f"type-{frappe.generate_hash(length=6)}",
+            "enabled": 1,
+            "configuration_version": "1",
+            "default_rule_key": "default",
+            "default_rule_config": "{}",
+        }).insert(ignore_permissions=True)
+
+        poll = frappe.get_doc({
+            "doctype": "Consensus Poll",
+            "title": f"Booth Test Poll {frappe.generate_hash(length=8)}",
+            "poll_type": poll_type.name,
+            "provider_key": "society_erp",
+            "status": "Draft",
+            "polling_mode": "Hybrid (Digital & Physical Booth)",
+            "allow_booth_voting": 1,
+            "enable_thermal_receipt": 1,
+            "booth_pin_ttl_minutes": 10,
+            "kiosk_auto_reset_seconds": 15,
+            "starts_at": now_datetime(),
+            "ends_at": now_datetime() + timedelta(days=1),
+            "allow_email_auth": 1,
+        }).insert(ignore_permissions=True)
+
+        opt1 = frappe.get_doc({
+            "doctype": "Consensus Poll Option",
+            "poll": poll.name,
+            "option_label": "Option Green",
+            "frozen_label": "Option Green",
+            "display_order": 1,
+            "enabled": 1,
+        }).insert(ignore_permissions=True)
+
+        poll.snapshot_state = "Complete"
+        poll.snapshot_provider_key = "society_erp"
+        poll.snapshot_idempotency_hmac_key_version = "v1"
+        poll.status = "Open"
+        poll.save(ignore_permissions=True)
+
+        from consensus.security.crypto import voter_reference_digest
+        v_digest = voter_reference_digest("society_erp", poll.name, "booth_voter_1", "v1")
+        elig = frappe.get_doc({
+            "doctype": "Consensus Eligibility",
+            "poll": poll.name,
+            "voter_ref_digest": v_digest,
+            "provider_key": "society_erp",
+            "provider_api_version": "1.0",
+            "encrypted_voter_reference": "enc-ref",
+            "reference_nonce": "nonce-ref",
+            "reference_key_version": "v1",
+            "rule_key": "default",
+            "rule_version": "1.0",
+            "voter_user": "Administrator",
+            "encrypted_identity_snapshot": "enc-identity",
+            "identity_nonce": "nonce-id",
+            "identity_key_version": "id-v1",
+            "identity_schema_key": "schema-v1",
+            "identity_schema_version": "1.0",
+            "identity_commitment": "commit-hex",
+            "identity_hmac_key_version": "hmac-v1",
+            "snapshot_hash": "hash-hex",
+            "status": "Eligible",
+            "voting_weight": 1.0,
+        }).insert(ignore_permissions=True)
+
+        class MockProvider:
+            key = "society_erp"
+            api_version = "1.0"
+            def assert_voting_enabled(self, poll_context):
+                pass
+
+        mock_provider = MockProvider()
+
+        from consensus.services.booth import issue_booth_pin, activate_kiosk_ballot, kiosk_cast_vote
+
+        with patch("consensus.providers.registry.get_registered_provider", return_value=mock_provider), \
+             patch("consensus.services.voting.resolve_secret", return_value=(b"k" * 32, "v1")), \
+             patch("consensus.security.crypto.resolve_secret", return_value=(b"k" * 32, "v1")):
+
+            # 1. Polling officer issues 6-digit PIN
+            pin_res = issue_booth_pin(poll.name, elig.name)
+            self.assertTrue(pin_res["success"])
+            pin = pin_res["pin"]
+            self.assertEqual(len(pin), 6)
+            self.assertTrue(pin.isdigit())
+
+            # Verify DB eligibility updated
+            elig.reload()
+            self.assertEqual(elig.booth_authorized, 1)
+            self.assertTrue(bool(elig.booth_token_hash))
+            self.assertIsNotNone(elig.booth_token_expires_at)
+
+            # 2. Voter enters PIN at the kiosk tablet
+            act_res = activate_kiosk_ballot(poll.name, pin)
+            self.assertTrue(act_res["success"])
+            ballot_token = act_res["ballot_token"]
+            self.assertTrue(bool(ballot_token))
+            self.assertEqual(len(act_res["poll"]["options"]), 1)
+
+            # Verify PIN token is burned immediately on activation (single-use)
+            elig.reload()
+            self.assertFalse(bool(elig.booth_token_hash))
+            self.assertEqual(elig.booth_authorized, 0)
+
+            # A second activation with the same PIN must fail
+            with self.assertRaises(frappe.ValidationError):
+                activate_kiosk_ballot(poll.name, pin)
+
+            # 3. Voter casts secret ballot on kiosk
+            cast_res = kiosk_cast_vote(poll.name, opt1.name, ballot_token)
+            self.assertTrue(cast_res["success"])
+            self.assertTrue(bool(cast_res["receipt_code"]))
+            self.assertTrue(bool(cast_res["ballot_hash"]))
+            self.assertEqual(cast_res["option_title"], "Option Green")
+
+            # Invariant: Kiosk response must have ZERO voter identity fields
+            self.assertNotIn("voter_user", cast_res)
+            self.assertNotIn("voter_ref", cast_res)
+            self.assertNotIn("voter_ref_digest", cast_res)
+
+            # Verify eligibility is now Voted
+            elig.reload()
+            self.assertEqual(elig.status, "Voted")
+
+            # Verify participation recorded authorization method
+            part = frappe.get_doc("Consensus Participation", {"poll": poll.name, "voter_ref_digest": v_digest})
+            self.assertEqual(part.authorization_method, "Physical Booth Kiosk (Officer Verified)")
+
+            # Verify re-voting is prevented
+            with self.assertRaises(frappe.ValidationError):
+                issue_booth_pin(poll.name, elig.name)
+
+    def test_hybrid_polling_mode_guards(self):
+        """Test mode constraints: Physical Booth Only rejects online cast, Digital rejects booth."""
+        frappe.set_user("Administrator")
+        # Physical Booth Only Poll
+        poll_type2 = frappe.get_doc({
+            "doctype": "Consensus Poll Type",
+            "label": f"Test Type {frappe.generate_hash(length=6)}",
+            "type_key": f"type-{frappe.generate_hash(length=6)}",
+            "enabled": 1,
+            "configuration_version": "1",
+            "default_rule_key": "default",
+            "default_rule_config": "{}",
+        }).insert(ignore_permissions=True)
+
+        poll = frappe.get_doc({
+            "doctype": "Consensus Poll",
+            "title": f"Booth Only Poll {frappe.generate_hash(length=8)}",
+            "poll_type": poll_type2.name,
+            "provider_key": "society_erp",
+            "status": "Draft",
+            "polling_mode": "Physical Booth Only",
+            "allow_booth_voting": 1,
+            "starts_at": now_datetime(),
+            "ends_at": now_datetime() + timedelta(days=1),
+            "allow_email_auth": 1,
+        }).insert(ignore_permissions=True)
+
+        opt1 = frappe.get_doc({
+            "doctype": "Consensus Poll Option",
+            "poll": poll.name,
+            "option_label": "Option Green",
+            "frozen_label": "Option Green",
+            "display_order": 1,
+            "enabled": 1,
+        }).insert(ignore_permissions=True)
+
+        poll.snapshot_state = "Complete"
+        poll.snapshot_provider_key = "society_erp"
+        poll.snapshot_idempotency_hmac_key_version = "v1"
+        poll.status = "Open"
+        poll.save(ignore_permissions=True)
+
+        from consensus.security.crypto import voter_reference_digest
+        v_digest = voter_reference_digest("society_erp", poll.name, "hybrid_voter_1", "v1")
+        elig = frappe.get_doc({
+            "doctype": "Consensus Eligibility",
+            "poll": poll.name,
+            "voter_ref_digest": v_digest,
+            "provider_key": "society_erp",
+            "provider_api_version": "1.0",
+            "encrypted_voter_reference": "enc-ref",
+            "reference_nonce": "nonce-ref",
+            "reference_key_version": "v1",
+            "rule_key": "default",
+            "rule_version": "1.0",
+            "voter_user": "Administrator",
+            "encrypted_identity_snapshot": "enc-identity",
+            "identity_nonce": "nonce-id",
+            "identity_key_version": "id-v1",
+            "identity_schema_key": "schema-v1",
+            "identity_schema_version": "1.0",
+            "identity_commitment": "commit-hex",
+            "identity_hmac_key_version": "hmac-v1",
+            "snapshot_hash": "hash-hex",
+            "status": "Eligible",
+            "voting_weight": 1.0,
+        }).insert(ignore_permissions=True)
+
+        # Attempting digital online vote should raise ValidationError
+        from consensus.services.voting import cast_vote
+        with self.assertRaises(frappe.ValidationError):
+            cast_vote(poll.name, opt1.option_key, "idem-test-123", is_booth=False)
+

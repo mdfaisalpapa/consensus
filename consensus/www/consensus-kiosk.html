@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Voting Booth Kiosk</title>
+    <link rel="stylesheet" href="/assets/frappe/css/frappe-web.css">
+    <link rel="stylesheet" href="/assets/consensus/css/consensus.css">
+    <style>
+        body, html {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            background-color: #f8fafc;
+            user-select: none;
+            -webkit-user-select: none;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+        .kiosk-container {
+            max-width: 760px;
+            margin: 0 auto;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            padding: 24px;
+        }
+        .kiosk-card {
+            background: #ffffff;
+            border-radius: 16px;
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
+            padding: 32px;
+            border: 1px solid #e2e8f0;
+        }
+        .pin-display {
+            font-size: 2.5rem;
+            letter-spacing: 0.75rem;
+            text-align: center;
+            height: 64px;
+            border-bottom: 3px solid #3b82f6;
+            margin-bottom: 24px;
+            font-weight: 700;
+            color: #1e293b;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .keypad-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 16px;
+            max-width: 380px;
+            margin: 0 auto;
+        }
+        .key-btn {
+            height: 68px;
+            font-size: 1.75rem;
+            font-weight: 600;
+            border-radius: 12px;
+            border: 1px solid #cbd5e1;
+            background: #f1f5f9;
+            color: #1e293b;
+            cursor: pointer;
+            transition: all 0.1s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .key-btn:active {
+            background: #cbd5e1;
+            transform: scale(0.97);
+        }
+        .key-action {
+            font-size: 1.1rem;
+            background: #e2e8f0;
+        }
+        .ballot-option-card {
+            border: 2px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 20px;
+            margin-bottom: 14px;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            background: #ffffff;
+        }
+        .ballot-option-card:hover {
+            border-color: #93c5fd;
+            background: #f8fafc;
+        }
+        .ballot-option-card.selected {
+            border-color: #2563eb;
+            background: #eff6ff;
+        }
+        .vvpat-receipt {
+            font-family: 'Courier New', Courier, monospace;
+            background: #fffef0;
+            border: 1px dashed #64748b;
+            padding: 20px;
+            border-radius: 6px;
+            margin: 20px 0;
+            color: #0f172a;
+        }
+        @media print {
+            body * {
+                visibility: hidden;
+            }
+            #printable-vvpat-slip, #printable-vvpat-slip * {
+                visibility: visible;
+            }
+            #printable-vvpat-slip {
+                position: absolute;
+                left: 0;
+                top: 0;
+                width: 80mm;
+                margin: 0;
+                padding: 10px;
+                font-size: 12px;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div class="kiosk-container">
+    <!-- Screen 1: PIN Entry -->
+    <div id="step-pin" class="kiosk-card text-center">
+        <div class="mb-4">
+            <span class="badge badge-primary px-3 py-2" style="font-size: 0.9rem;">Official Voting Kiosk</span>
+            <h2 class="mt-3 font-weight-bold" id="poll-title-display">Enter Voter PIN</h2>
+            <p class="text-muted">Enter the 6-digit access code issued by the Polling Officer.</p>
+        </div>
+
+        <div class="pin-display" id="pin-display">------</div>
+
+        <div class="keypad-grid">
+            <button type="button" class="key-btn" onclick="kioskEnterDigit('1')">1</button>
+            <button type="button" class="key-btn" onclick="kioskEnterDigit('2')">2</button>
+            <button type="button" class="key-btn" onclick="kioskEnterDigit('3')">3</button>
+            <button type="button" class="key-btn" onclick="kioskEnterDigit('4')">4</button>
+            <button type="button" class="key-btn" onclick="kioskEnterDigit('5')">5</button>
+            <button type="button" class="key-btn" onclick="kioskEnterDigit('6')">6</button>
+            <button type="button" class="key-btn" onclick="kioskEnterDigit('7')">7</button>
+            <button type="button" class="key-btn" onclick="kioskEnterDigit('8')">8</button>
+            <button type="button" class="key-btn" onclick="kioskEnterDigit('9')">9</button>
+            <button type="button" class="key-btn key-action text-danger" onclick="kioskClearPin()">CLEAR</button>
+            <button type="button" class="key-btn" onclick="kioskEnterDigit('0')">0</button>
+            <button type="button" class="key-btn key-action text-secondary" onclick="kioskBackspace()">⌫</button>
+        </div>
+
+        <div class="mt-4">
+            <button type="button" class="btn btn-primary btn-lg btn-block py-3 font-weight-bold" id="btn-activate-pin" onclick="kioskSubmitPin()" disabled>
+                Activate Ballot
+            </button>
+        </div>
+        <div id="pin-error-msg" class="text-danger mt-3 font-weight-bold" style="display: none;"></div>
+    </div>
+
+    <!-- Screen 2: Secret Ballot -->
+    <div id="step-ballot" class="kiosk-card" style="display: none;">
+        <div class="d-flex justify-content-between align-items-center mb-3 pb-2 border-bottom">
+            <span class="badge badge-success px-3 py-2">Ballot Active</span>
+            <span class="text-muted small" id="poll-ballot-name"></span>
+        </div>
+
+        <h3 class="font-weight-bold mb-2" id="ballot-poll-title"></h3>
+        <p class="text-muted mb-4" id="ballot-poll-desc"></p>
+
+        <div id="ballot-options-list" class="mb-4">
+            <!-- Options dynamically injected -->
+        </div>
+
+        <div class="d-flex gap-3">
+            <button type="button" class="btn btn-secondary btn-lg py-3 flex-fill" onclick="kioskCancelBallot()">Cancel</button>
+            <button type="button" class="btn btn-primary btn-lg py-3 flex-fill font-weight-bold" id="btn-cast-vote" onclick="kioskCastVote()" disabled>
+                Confirm & Cast Vote
+            </button>
+        </div>
+    </div>
+
+    <!-- Screen 3: VVPAT Confirmation & Auto-Reset -->
+    <div id="step-receipt" class="kiosk-card text-center" style="display: none;">
+        <div class="text-success mb-3">
+            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                <polyline points="22 4 12 14.01 9 11.01"></polyline>
+            </svg>
+        </div>
+        <h2 class="font-weight-bold text-success">Vote Successfully Recorded</h2>
+        <p class="text-muted">Your vote has been cryptographically sealed and registered.</p>
+
+        <!-- Anonymous VVPAT Thermal Slip (No Voter Identity Fields) -->
+        <div class="vvpat-receipt text-left" id="printable-vvpat-slip">
+            <div class="text-center font-weight-bold border-bottom pb-2 mb-2">
+                OFFICIAL VVPAT AUDIT SLIP<br>
+                <span class="small font-weight-normal">Voter-Verifiable Paper Audit Trail</span>
+            </div>
+            <div class="mb-1"><strong>Poll:</strong> <span id="slip-poll-title"></span></div>
+            <div class="mb-1"><strong>Choice Selected:</strong> <span id="slip-choice" class="font-weight-bold"></span></div>
+            <div class="mb-1"><strong>Receipt Code:</strong> <span id="slip-receipt-code" class="font-weight-bold"></span></div>
+            <div class="mb-1"><strong>Timestamp:</strong> <span id="slip-timestamp"></span></div>
+            <div class="mb-2"><strong>Ballot Hash:</strong> <span id="slip-ballot-hash" class="small" style="word-break: break-all;"></span></div>
+            <div class="text-center small border-top pt-2 text-muted">
+                NOTICE: This receipt contains zero voter identity information. Keep for independent audit verification.
+            </div>
+        </div>
+
+        <div class="d-flex justify-content-center gap-2 mb-4">
+            <button type="button" class="btn btn-outline-dark" onclick="window.print()">
+                Print Thermal Slip
+            </button>
+        </div>
+
+        <div class="alert alert-info py-2" role="alert">
+            Kiosk will reset for the next voter in <strong id="reset-timer">15</strong> seconds.
+        </div>
+        <button type="button" class="btn btn-dark btn-block py-2" onclick="kioskFullReset()">
+            Reset Immediately for Next Voter
+        </button>
+    </div>
+</div>
+
+<script src="/assets/frappe/js/lib/jquery/jquery.min.js"></script>
+<script>
+    let enteredPin = "";
+    let pollName = new URLSearchParams(window.location.search).get("poll");
+    let activeBallotToken = null;
+    let selectedOptionId = null;
+    let autoResetInterval = null;
+    let autoResetSeconds = 15;
+
+    $(document).ready(function() {
+        if (!pollName) {
+            $("#pin-display").text("ERROR");
+            $("#pin-error-msg").text("Missing poll parameter in URL (e.g. ?poll=POLL-00001)").show();
+            $(".key-btn").prop("disabled", true);
+        } else {
+            $("#poll-ballot-name").text(pollName);
+        }
+    });
+
+    function updatePinDisplay() {
+        let displayStr = "";
+        for (let i = 0; i < 6; i++) {
+            if (i < enteredPin.length) {
+                displayStr += enteredPin[i] + " ";
+            } else {
+                displayStr += "- ";
+            }
+        }
+        $("#pin-display").text(displayStr.trim());
+        $("#btn-activate-pin").prop("disabled", enteredPin.length !== 6);
+        $("#pin-error-msg").hide();
+    }
+
+    function kioskEnterDigit(digit) {
+        if (enteredPin.length < 6) {
+            enteredPin += digit;
+            updatePinDisplay();
+        }
+    }
+
+    function kioskBackspace() {
+        if (enteredPin.length > 0) {
+            enteredPin = enteredPin.slice(0, -1);
+            updatePinDisplay();
+        }
+    }
+
+    function kioskClearPin() {
+        enteredPin = "";
+        updatePinDisplay();
+    }
+
+    function kioskSubmitPin() {
+        if (enteredPin.length !== 6 || !pollName) return;
+
+        $("#btn-activate-pin").prop("disabled", true).text("Validating...");
+        $("#pin-error-msg").hide();
+
+        $.ajax({
+            url: "/api/method/consensus.api.voting.kiosk_activate_ballot",
+            type: "POST",
+            data: {
+                poll_name: pollName,
+                pin: enteredPin
+            },
+            headers: {
+                "X-Frappe-CSRF-Token": frappe.csrf_token || ""
+            },
+            success: function(r) {
+                if (r.message && r.message.success) {
+                    activeBallotToken = r.message.ballot_token;
+                    autoResetSeconds = r.message.poll.kiosk_auto_reset_seconds || 15;
+                    renderBallot(r.message.poll);
+                } else {
+                    $("#pin-error-msg").text(r.message && r.message.message ? r.message.message : "Invalid or expired PIN.").show();
+                    kioskClearPin();
+                    $("#btn-activate-pin").prop("disabled", true).text("Activate Ballot");
+                }
+            },
+            error: function(err) {
+                let errText = "Activation failed. Please check the PIN or see the Polling Officer.";
+                if (err.responseJSON && err.responseJSON._server_messages) {
+                    try {
+                        let msgs = JSON.parse(err.responseJSON._server_messages);
+                        errText = JSON.parse(msgs[0]).message;
+                    } catch(e) {}
+                }
+                $("#pin-error-msg").text(errText).show();
+                kioskClearPin();
+                $("#btn-activate-pin").prop("disabled", true).text("Activate Ballot");
+            }
+        });
+    }
+
+    function renderBallot(poll) {
+        $("#step-pin").hide();
+        $("#step-ballot").show();
+
+        $("#ballot-poll-title").text(poll.title);
+        $("#ballot-poll-desc").text(poll.description || "");
+
+        let container = $("#ballot-options-list");
+        container.empty();
+
+        let options = poll.options || [];
+        options.forEach(opt => {
+            let card = $(`
+                <div class="ballot-option-card" data-id="${opt.name}">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div>
+                            <div class="h5 font-weight-bold mb-1">${opt.title || opt.option_text || opt.name}</div>
+                            <div class="text-muted small">${opt.description || ""}</div>
+                        </div>
+                        <div class="selection-check text-primary font-weight-bold" style="font-size: 1.5rem; display: none;">✓</div>
+                    </div>
+                </div>
+            `);
+
+            card.on("click", function() {
+                $(".ballot-option-card").removeClass("selected");
+                $(".ballot-option-card .selection-check").hide();
+
+                card.addClass("selected");
+                card.find(".selection-check").show();
+                selectedOptionId = opt.name;
+                $("#btn-cast-vote").prop("disabled", false);
+            });
+
+            container.append(card);
+        });
+    }
+
+    function kioskCancelBallot() {
+        if (confirm("Are you sure you want to cancel this voting session? Your PIN cannot be reused once activated.")) {
+            kioskFullReset();
+        }
+    }
+
+    function kioskCastVote() {
+        if (!activeBallotToken || !selectedOptionId || !pollName) return;
+
+        $("#btn-cast-vote").prop("disabled", true).text("Submitting Secret Ballot...");
+
+        $.ajax({
+            url: "/api/method/consensus.api.voting.kiosk_cast_vote",
+            type: "POST",
+            data: {
+                poll_name: pollName,
+                ballot_token: activeBallotToken,
+                option_id: selectedOptionId
+            },
+            headers: {
+                "X-Frappe-CSRF-Token": frappe.csrf_token || ""
+            },
+            success: function(r) {
+                if (r.message && r.message.success) {
+                    showReceiptScreen(r.message);
+                } else {
+                    alert("Error: " + (r.message ? r.message.message : "Submission failed"));
+                    kioskFullReset();
+                }
+            },
+            error: function(err) {
+                let errText = "Vote submission failed.";
+                if (err.responseJSON && err.responseJSON._server_messages) {
+                    try {
+                        let msgs = JSON.parse(err.responseJSON._server_messages);
+                        errText = JSON.parse(msgs[0]).message;
+                    } catch(e) {}
+                }
+                alert("Error: " + errText);
+                kioskFullReset();
+            }
+        });
+    }
+
+    function showReceiptScreen(data) {
+        $("#step-ballot").hide();
+        $("#step-receipt").show();
+
+        $("#slip-poll-title").text(data.poll_title || pollName);
+        $("#slip-choice").text(data.option_title || selectedOptionId);
+        $("#slip-receipt-code").text(data.receipt_code);
+        $("#slip-timestamp").text(data.cast_at);
+        $("#slip-ballot-hash").text(data.ballot_hash);
+
+        // Auto print thermal slip if enabled in poll config
+        if (data.enable_thermal_receipt) {
+            setTimeout(function() {
+                window.print();
+            }, 500);
+        }
+
+        // Start auto reset countdown
+        let remainingSeconds = autoResetSeconds;
+        $("#reset-timer").text(remainingSeconds);
+
+        if (autoResetInterval) clearInterval(autoResetInterval);
+        autoResetInterval = setInterval(function() {
+            remainingSeconds--;
+            $("#reset-timer").text(remainingSeconds);
+            if (remainingSeconds <= 0) {
+                clearInterval(autoResetInterval);
+                kioskFullReset();
+            }
+        }, 1000);
+    }
+
+    function kioskFullReset() {
+        if (autoResetInterval) {
+            clearInterval(autoResetInterval);
+            autoResetInterval = null;
+        }
+
+        enteredPin = "";
+        activeBallotToken = null;
+        selectedOptionId = null;
+
+        // Purge any session state
+        try {
+            sessionStorage.clear();
+            localStorage.removeItem("kiosk_active_token");
+        } catch(e) {}
+
+        updatePinDisplay();
+        $("#step-ballot").hide();
+        $("#step-receipt").hide();
+        $("#step-pin").show();
+        $("#btn-activate-pin").prop("disabled", true).text("Activate Ballot");
+    }
+</script>
+</body>
+</html>

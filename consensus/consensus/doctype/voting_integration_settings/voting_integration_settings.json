@@ -132,6 +132,21 @@
       "fieldname": "otp_hmac_key_reference",
       "fieldtype": "Data",
       "label": "OTP HMAC Key Reference"
+    },
+    {
+      "fieldname": "omnichannel_defaults_section",
+      "fieldtype": "Section Break",
+      "label": "Omnichannel Bot Defaults"
+    },
+    {
+      "fieldname": "default_telegram_bot_username",
+      "fieldtype": "Data",
+      "label": "Default Telegram Bot Username (@username)"
+    },
+    {
+      "fieldname": "default_whatsapp_bot_number",
+      "fieldtype": "Data",
+      "label": "Default WhatsApp Bot Phone Number"
     }
   ],
   "permissions": [

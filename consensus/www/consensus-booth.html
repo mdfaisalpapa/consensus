@@ -1,0 +1,239 @@
+{% extends "templates/web.html" %}
+{% block title %}Polling Station Officer Console - Consensus{% endblock %}
+{% block page_content %}
+<main class="container my-4" id="consensus-booth-console">
+  <div class="d-flex justify-content-between align-items-center border-bottom pb-3 mb-4">
+    <div>
+      <h2 class="mb-1 font-weight-bold">🗳️ Polling Station Officer Console</h2>
+      <p class="text-muted mb-0">In-Person Voter Verification & Booth Activation Desk</p>
+    </div>
+    <div>
+      <a href="/consensus-vote" class="btn btn-outline-secondary btn-sm">Resident Portal</a>
+    </div>
+  </div>
+
+  <div id="booth-alert" class="alert mb-3" hidden></div>
+
+  <!-- Poll Selector & Stats Card -->
+  <div class="card shadow-sm border mb-4">
+    <div class="card-body">
+      <div class="form-row align-items-center">
+        <div class="col-md-6 mb-2 mb-md-0">
+          <label class="font-weight-bold small mb-1">Select Active Election / Poll:</label>
+          <select id="booth-poll-select" class="form-control form-control-sm">
+            <option value="">-- Choose Poll --</option>
+          </select>
+        </div>
+        <div class="col-md-6 text-md-right pt-md-3">
+          <span class="badge badge-primary p-2 mr-2" id="stat-total">Total: 0</span>
+          <span class="badge badge-success p-2 mr-2" id="stat-voted">Voted: 0</span>
+          <span class="badge badge-warning p-2" id="stat-turnout">Turnout: 0%</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Voter Search Card -->
+  <div class="card shadow-sm border mb-4" id="booth-search-section" hidden>
+    <div class="card-header bg-white font-weight-bold d-flex justify-content-between align-items-center">
+      <span>🔍 In-Person Voter Check-In</span>
+      <span class="small text-muted">Verify Photo ID before issuing Kiosk Activation PIN</span>
+    </div>
+    <div class="card-body">
+      <div class="input-group mb-3">
+        <input type="text" id="voter-search-input" class="form-control" placeholder="Search by Flat Number or Member Name (e.g. 304, Sharma)..." autofocus>
+        <div class="input-group-append">
+          <button class="btn btn-primary" type="button" id="btn-search-voter">Search Voter</button>
+        </div>
+      </div>
+
+      <div class="table-responsive">
+        <table class="table table-hover table-bordered table-sm mb-0">
+          <thead class="thead-light">
+            <tr>
+              <th>Flat / Unit Reference</th>
+              <th>Verified Identity Snapshot</th>
+              <th>Voting Share / UDS</th>
+              <th>Current Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="voter-search-tbody">
+            <tr>
+              <td colspan="5" class="text-center text-muted py-4">Search a flat number or name to begin check-in.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- PIN Issued Modal -->
+  <div class="modal fade" id="pinIssuedModal" tabindex="-1" role="dialog" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+      <div class="modal-content text-center p-4">
+        <h4 class="font-weight-bold text-success mb-2">✅ In-Person Ballot Authorized</h4>
+        <p class="text-muted small mb-3">Hand this 1-time PIN slip to the voter for the private voting kiosk.</p>
+        
+        <div class="bg-light p-3 border rounded mb-3">
+          <div class="text-muted small font-weight-bold mb-1">UNIT / FLAT:</div>
+          <h5 class="font-weight-bold mb-2" id="modal-flat-no">FLAT ---</h5>
+          
+          <div class="text-muted small font-weight-bold mb-1">6-DIGIT KIOSK ACTIVATION PIN:</div>
+          <div class="display-4 font-weight-bold text-primary tracking-widest my-2" id="modal-pin-display">000000</div>
+          
+          <div class="text-danger small font-weight-bold">
+            Valid for <span id="modal-ttl">10</span> minutes • Single-Use Only
+          </div>
+        </div>
+
+        <div class="d-flex justify-content-center gap-2">
+          <button type="button" class="btn btn-outline-primary mr-2" id="btn-print-slip">🖨️ Print Slip</button>
+          <button type="button" class="btn btn-secondary" data-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+document.addEventListener("DOMContentLoaded", async () => {
+  const selectNode = document.getElementById("booth-poll-select");
+  const searchSection = document.getElementById("booth-search-section");
+  const searchInput = document.getElementById("voter-search-input");
+  const searchBtn = document.getElementById("btn-search-voter");
+  const tbody = document.getElementById("voter-search-tbody");
+  const alertNode = document.getElementById("booth-alert");
+
+  function showAlert(msg, isError) {
+    alertNode.className = "alert " + (isError ? "alert-danger" : "alert-success");
+    alertNode.textContent = msg;
+    alertNode.hidden = false;
+  }
+
+  // Load active booth polls
+  try {
+    const res = await fetch("/api/method/frappe.client.get_list", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Frappe-CSRF-Token": frappe.csrf_token },
+      body: JSON.stringify({
+        doctype: "Consensus Poll",
+        filters: { status: "Open" },
+        fields: ["name", "title", "polling_mode", "allow_booth_voting", "ballots_cast_count", "eligible_voter_count", "turnout_percentage"],
+        order_by: "modified desc"
+      })
+    });
+    const pollsData = await res.json();
+    const polls = pollsData.message || [];
+    const boothPolls = polls.filter(p => p.polling_mode === "Physical Booth Only" || p.polling_mode === "Hybrid (Digital & Physical Booth)" || p.allow_booth_voting);
+
+    if (boothPolls.length === 0) {
+      showAlert("No active polls configured for physical booth voting found.", true);
+      return;
+    }
+
+    selectNode.innerHTML = boothPolls.map(p => `<option value="${p.name}">${p.title} (${p.name})</option>`).join("");
+    selectNode.value = boothPolls[0].name;
+    updateStats(boothPolls[0]);
+    searchSection.hidden = false;
+  } catch (e) {
+    showAlert("Failed to load polls: " + e.message, true);
+  }
+
+  function updateStats(p) {
+    document.getElementById("stat-total").textContent = `Total: ${p.eligible_voter_count || 0}`;
+    document.getElementById("stat-voted").textContent = `Voted: ${p.ballots_cast_count || 0}`;
+    document.getElementById("stat-turnout").textContent = `Turnout: ${p.turnout_percentage || 0}%`;
+  }
+
+  async function performSearch() {
+    const pollName = selectNode.value;
+    const q = searchInput.value.trim();
+    tbody.innerHTML = `<tr><td colspan="5" class="text-center py-3"><div class="spinner-border spinner-border-sm text-primary"></div> Searching...</td></tr>`;
+
+    try {
+      const res = await fetch("/api/method/consensus.api.voting.search_booth_voters", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Frappe-CSRF-Token": frappe.csrf_token },
+        body: JSON.stringify({ poll_name: pollName, query: q })
+      });
+      const data = await res.json();
+      const voters = data.message || [];
+
+      if (voters.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted py-3">No matching voters found on frozen roll.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = voters.map(v => `
+        <tr>
+          <td class="font-weight-bold">${v.context_ref || "N/A"}</td>
+          <td>${v.display_label}</td>
+          <td>${v.voting_weight.toFixed(3)}</td>
+          <td>
+            <span class="badge ${v.status === 'Already Voted' ? 'badge-secondary' : (v.status.includes('Active') ? 'badge-warning' : 'badge-success')}">
+              ${v.status}
+            </span>
+          </td>
+          <td>
+            ${v.can_issue_pin ? `
+              <button type="button" class="btn btn-success btn-xs btn-issue-pin font-weight-bold" data-elig="${v.eligibility_name}" data-flat="${v.context_ref}">
+                🎟️ Issue Kiosk PIN
+              </button>
+            ` : `<span class="text-muted small">Cannot Issue</span>`}
+          </td>
+        </tr>
+      `).join("");
+
+      document.querySelectorAll(".btn-issue-pin").forEach(btn => {
+        btn.addEventListener("click", () => issuePin(btn.dataset.elig, btn.dataset.flat));
+      });
+    } catch (e) {
+      tbody.innerHTML = `<tr><td colspan="5" class="text-danger text-center py-3">Error: ${e.message}</td></tr>`;
+    }
+  }
+
+  async function issuePin(eligName, flatNo) {
+    const pollName = selectNode.value;
+    try {
+      const res = await fetch("/api/method/consensus.api.voting.issue_booth_pin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Frappe-CSRF-Token": frappe.csrf_token },
+        body: JSON.stringify({ poll_name: pollName, eligibility_name: eligName })
+      });
+      const data = await res.json();
+      if (data.message && data.message.success) {
+        document.getElementById("modal-flat-no").textContent = flatNo || eligName;
+        document.getElementById("modal-pin-display").textContent = data.message.pin;
+        document.getElementById("modal-ttl").textContent = data.message.expires_in_minutes;
+        $("#pinIssuedModal").modal("show");
+        performSearch();
+      } else {
+        showAlert(data.message?.reason || "Failed to issue PIN.", true);
+      }
+    } catch (e) {
+      showAlert(e.message, true);
+    }
+  }
+
+  searchBtn.addEventListener("click", performSearch);
+  searchInput.addEventListener("keypress", (e) => { if (e.key === "Enter") performSearch(); });
+  selectNode.addEventListener("change", performSearch);
+
+  document.getElementById("btn-print-slip").addEventListener("click", () => {
+    window.print();
+  });
+});
+</script>
+
+<style>
+#consensus-booth-console .tracking-widest {
+  letter-spacing: 0.25em;
+}
+@media print {
+  body * { visibility: hidden; }
+  #pinIssuedModal, #pinIssuedModal * { visibility: visible; }
+  #pinIssuedModal { position: absolute; left: 0; top: 0; width: 100%; }
+}
+</style>
+{% endblock %}
