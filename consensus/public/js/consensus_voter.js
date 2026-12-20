@@ -703,7 +703,7 @@
                 const confirmText = isChange
                     ? `Confirm changing your vote to:\n\n"${selectedLabel}"\n\nYour previous selection and PDF receipt will be superseded. Proceed?`
                     : (isOpenBallot && poll.allow_vote_change
-                        ? `Confirm your vote for:\n\n"${selectedLabel}"\n\nThis is an Open Ballot (Roll-Call). You can change your selection until the poll closes. Proceed?`
+                        ? `Confirm your vote for:\n\n"${selectedLabel}"\n\nProceed?`
                         : `Confirm your vote for:\n\n"${selectedLabel}"\n\nOnce cast, your vote is recorded anonymously in the sealed register and cannot be changed. Proceed?`);
                 const confirmed = window.confirm(confirmText);
                 if (!confirmed) return;
