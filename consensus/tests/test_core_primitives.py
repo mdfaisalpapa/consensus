@@ -911,3 +911,372 @@ class TestCorePrimitives(FrappeTestCase):
         with self.assertRaises(frappe.ValidationError):
             cast_vote(poll.name, opt1.option_key, "idem-test-123", is_booth=False)
 
+    def test_vote_change_allowed_only_for_open_ballot(self):
+        """Vote change is blocked for Secret Ballot and allowed with soft-supersede for Open Ballot."""
+        import base64
+        import secrets
+        from datetime import timedelta
+        from unittest.mock import patch
+
+        from frappe.utils import now_datetime
+
+        from consensus.security.crypto import voter_reference_digest
+        from consensus.services.hashes import public_register_rows
+        from consensus.services.receipts import get_public_results, publish_register, verify_receipt_claims
+        from consensus.services.voting import cast_vote, change_vote, close_poll, get_my_vote
+
+        poll_type = frappe.get_doc({
+            "doctype": "Consensus Poll Type",
+            "type_key": f"vote-chg-{secrets.token_hex(4)}",
+            "label": "Vote Change Test",
+            "enabled": 1,
+            "allocation_mode": "Single Allocation Per User",
+        }).insert(ignore_permissions=True)
+
+        class _MockProvider:
+            key = "society_erp"
+            api_version = "1.0"
+
+        with (
+            patch("consensus.providers.registry.get_configured_provider", return_value=_MockProvider()),
+            patch("consensus.providers.registry.get_registered_provider", return_value=_MockProvider()),
+            patch("consensus.services.eligibility.get_registered_provider", return_value=_MockProvider()),
+            patch("consensus.security.crypto.resolve_secret", return_value=(TEST_KEY, "v1")),
+            patch("consensus.security.crypto._site", return_value="test.local"),
+        ):
+            # 1. Secret Ballot cannot enable allow_vote_change
+            with self.assertRaisesRegex(frappe.ValidationError, "Open Ballot"):
+                frappe.get_doc({
+                    "doctype": "Consensus Poll",
+                    "title": "Invalid Secret Vote Change",
+                    "poll_type": poll_type.name,
+                    "ballot_privacy": "Secret Ballot",
+                    "allow_vote_change": 1,
+                    "starts_at": now_datetime() - timedelta(hours=1),
+                    "ends_at": now_datetime() + timedelta(hours=1),
+                }).insert(ignore_permissions=True)
+
+            def _make_poll_with_voter(ballot_privacy, allow_vote_change):
+                poll = frappe.get_doc({
+                    "doctype": "Consensus Poll",
+                    "title": f"Vote Change ({ballot_privacy}, {allow_vote_change})",
+                    "poll_type": poll_type.name,
+                    "ballot_privacy": ballot_privacy,
+                    "allow_vote_change": allow_vote_change,
+                    "status": "Draft",
+                    "starts_at": now_datetime() - timedelta(hours=1),
+                    "ends_at": now_datetime() + timedelta(hours=1),
+                    "result_visibility": "Immediately",
+                    "publish_anonymous_register": 1,
+                    "send_cast_confirmation": 0,
+                }).insert(ignore_permissions=True)
+                opt_a = frappe.get_doc({
+                    "doctype": "Consensus Poll Option",
+                    "poll": poll.name,
+                    "option_label": "Approve",
+                    "frozen_label": "Approve",
+                    "display_order": 1,
+                    "enabled": 1,
+                }).insert(ignore_permissions=True)
+                opt_b = frappe.get_doc({
+                    "doctype": "Consensus Poll Option",
+                    "poll": poll.name,
+                    "option_label": "Reject",
+                    "frozen_label": "Reject",
+                    "display_order": 2,
+                    "enabled": 1,
+                }).insert(ignore_permissions=True)
+                frappe.db.set_value("Consensus Poll", poll.name, {
+                    "snapshot_state": "Complete",
+                    "snapshot_provider_key": "society_erp",
+                    "snapshot_idempotency_hmac_key_version": "v1",
+                    "eligible_voter_count": 1,
+                    "status": "Open",
+                }, update_modified=False)
+                poll.reload()
+                v_digest = voter_reference_digest("society_erp", poll.name, f"vc-{secrets.token_hex(4)}", "v1")
+                elig = frappe.get_doc({
+                    "doctype": "Consensus Eligibility",
+                    "poll": poll.name,
+                    "voter_ref_digest": v_digest,
+                    "provider_key": "society_erp",
+                    "provider_api_version": "1.0",
+                    "encrypted_voter_reference": "enc-ref",
+                    "reference_nonce": "nonce-ref",
+                    "reference_key_version": "v1",
+                    "rule_key": "default",
+                    "rule_version": "1.0",
+                    "voter_user": "Administrator",
+                    "encrypted_identity_snapshot": "enc-identity",
+                    "identity_nonce": "nonce-id",
+                    "identity_key_version": "id-v1",
+                    "identity_schema_key": "schema-v1",
+                    "identity_schema_version": "1.0",
+                    "identity_commitment": "commit-hex",
+                    "identity_hmac_key_version": "hmac-v1",
+                    "snapshot_hash": "hash-hex",
+                    "status": "Eligible",
+                    "voting_weight": 1.5,
+                }).insert(ignore_permissions=True)
+                return poll, opt_a, opt_b, elig
+
+            # 2. Secret Ballot keeps active_ballot empty and blocks change_vote
+            s_poll, s_opt_a, s_opt_b, _ = _make_poll_with_voter("Secret Ballot", 0)
+            cast_vote(s_poll.name, s_opt_a.option_key, secrets.token_urlsafe(32))
+            s_part = frappe.db.get_value(
+                "Consensus Participation", {"poll": s_poll.name}, ["active_ballot", "change_count"], as_dict=True
+            )
+            self.assertIsNone(s_part.active_ballot)
+            with self.assertRaises(frappe.ValidationError):
+                change_vote(s_poll.name, s_opt_b.option_key, secrets.token_urlsafe(32))
+
+            # 3. Open Ballot with allow_vote_change=0 blocks change_vote
+            oc_poll, oc_opt_a, oc_opt_b, _ = _make_poll_with_voter("Open Ballot (Roll-Call)", 0)
+            cast_vote(oc_poll.name, oc_opt_a.option_key, secrets.token_urlsafe(32))
+            with self.assertRaises(frappe.ValidationError):
+                change_vote(oc_poll.name, oc_opt_b.option_key, secrets.token_urlsafe(32))
+
+            # 4. Open Ballot with allow_vote_change=1 supports soft-supersede
+            poll, opt_a, opt_b, _ = _make_poll_with_voter("Open Ballot (Roll-Call)", 1)
+            old_key = secrets.token_urlsafe(32)
+            first = cast_vote(poll.name, opt_b.option_key, old_key)
+            part = frappe.db.get_value(
+                "Consensus Participation", {"poll": poll.name}, ["name", "active_ballot", "change_count"], as_dict=True
+            )
+            self.assertTrue(part.active_ballot)
+            self.assertEqual(part.change_count, 0)
+
+            # Selecting the same option is rejected
+            with self.assertRaises(frappe.ValidationError):
+                change_vote(poll.name, opt_b.option_key, secrets.token_urlsafe(32))
+
+            # Change from Reject -> Approve
+            new_key = secrets.token_urlsafe(32)
+            second = change_vote(poll.name, opt_a.option_key, new_key)
+            self.assertTrue(second["changed"])
+            self.assertEqual(second["revision"], 2)
+            self.assertEqual(second["selected_option_label"], "Approve")
+
+            # Participation count stays 1; change_count is 1
+            self.assertEqual(frappe.db.count("Consensus Participation", {"poll": poll.name}), 1)
+            self.assertEqual(
+                frappe.db.get_value("Consensus Participation", part.name, "change_count"), 1
+            )
+            # Total ballot rows = 2 (1 superseded, 1 active)
+            self.assertEqual(frappe.db.count("Consensus Ballot", {"poll": poll.name}), 2)
+            self.assertEqual(frappe.db.count("Consensus Ballot", {"poll": poll.name, "superseded": 1}), 1)
+            self.assertEqual(frappe.db.count("Consensus Ballot", {"poll": poll.name, "superseded": 0}), 1)
+
+            # Cross-device recovery works without idempotency_key and returns active ballot
+            rec = get_my_vote(poll.name)
+            self.assertTrue(rec["success"])
+            self.assertEqual(rec["receipt_code"], second["receipt_code"])
+            self.assertEqual(rec["selected_option_label"], "Approve")
+
+            # Register rows and tallies include ONLY the active ballot
+            rows = public_register_rows(poll.name)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["receipt_code"], second["receipt_code"])
+            results = get_public_results(poll.name)
+            by_label = {r["option_label"]: r["ballot_count"] for r in results["results"]}
+            self.assertEqual(by_label, {"Approve": 1, "Reject": 0})
+
+            # Close & publish: old receipt invalid, new receipt valid; change_vote blocked
+            close_poll(poll.name)
+            publish_register(poll.name)
+            with self.assertRaises(frappe.ValidationError):
+                change_vote(poll.name, opt_b.option_key, secrets.token_urlsafe(32))
+
+            opt_a_b64 = base64.urlsafe_b64encode(b"Approve").decode("ascii").rstrip("=")
+            opt_b_b64 = base64.urlsafe_b64encode(b"Reject").decode("ascii").rstrip("=")
+            self.assertFalse(verify_receipt_claims(
+                poll.name, first["receipt_code"], first["ballot_hash"], opt_b_b64, "1.500"
+            )["valid"])
+            self.assertTrue(verify_receipt_claims(
+                poll.name, second["receipt_code"], second["ballot_hash"], opt_a_b64, "1.500"
+            )["valid"])
+
+    def test_eligibility_amendments_allowed_only_for_open_ballot(self):
+        """Eligibility amendments are strictly blocked for Secret Ballot and audited/resealed for Open Ballot."""
+        import hashlib
+        import secrets
+        from datetime import timedelta
+
+        from frappe.utils import now_datetime
+
+        from consensus.security.crypto import canonical_json_bytes, voter_reference_digest
+        from consensus.services.eligibility import (
+            _persisted_snapshot_core,
+            amend_add_voter,
+            amend_update_voter,
+            list_eligibility_amendments,
+            verify_eligibility_snapshot,
+        )
+        from consensus.services.voting import cast_vote, close_poll
+
+        poll_type = frappe.get_doc({
+            "doctype": "Consensus Poll Type",
+            "type_key": f"elig-amd-{secrets.token_hex(4)}",
+            "label": "Eligibility Amendment Test",
+            "enabled": 1,
+            "allocation_mode": "Single Allocation Per User",
+        }).insert(ignore_permissions=True)
+
+        u1 = f"amd1-{secrets.token_hex(4)}@example.test"
+        u2 = f"amd2-{secrets.token_hex(4)}@example.test"
+        u3 = f"amd3-{secrets.token_hex(4)}@example.test"
+        for em in (u1, u2, u3):
+            frappe.get_doc({
+                "doctype": "User", "email": em, "first_name": em.split("@")[0],
+            }).insert(ignore_permissions=True)
+
+        class _MockProvider:
+            key = "society_erp"
+            api_version = "1.0"
+
+            def get_receipt_identity(self, voter_ref, kind, context):
+                return {
+                    "schema_key": "test-schema",
+                    "schema_version": "1.0",
+                    "fields": [{"key": "flat", "label": "Flat", "value": voter_ref, "display_order": 1, "required": True}],
+                }
+
+        def _make_sealed_poll(ballot_privacy, allow_amend):
+            poll = frappe.get_doc({
+                "doctype": "Consensus Poll",
+                "title": f"Amend ({ballot_privacy}, {allow_amend})",
+                "poll_type": poll_type.name,
+                "ballot_privacy": ballot_privacy,
+                "allow_eligibility_amendments": allow_amend,
+                "status": "Draft",
+                "starts_at": now_datetime() - timedelta(hours=1),
+                "ends_at": now_datetime() + timedelta(hours=1),
+                "send_cast_confirmation": 0,
+            }).insert(ignore_permissions=True)
+            opt_a = frappe.get_doc({
+                "doctype": "Consensus Poll Option",
+                "poll": poll.name,
+                "option_label": "Approve",
+                "frozen_label": "Approve",
+                "display_order": 1,
+                "frozen_display_order": 1,
+                "enabled": 1,
+            }).insert(ignore_permissions=True)
+            opt_b = frappe.get_doc({
+                "doctype": "Consensus Poll Option",
+                "poll": poll.name,
+                "option_label": "Reject",
+                "frozen_label": "Reject",
+                "display_order": 2,
+                "frozen_display_order": 2,
+                "enabled": 1,
+            }).insert(ignore_permissions=True)
+            opt_hash = hashlib.sha256(canonical_json_bytes([
+                {"name": opt_a.name, "option_key": opt_a.option_key, "option_label": "Approve", "display_order": 1},
+                {"name": opt_b.name, "option_key": opt_b.option_key, "option_label": "Reject", "display_order": 2},
+            ])).hexdigest()
+            frappe.db.set_value("Consensus Poll", poll.name, {
+                "frozen_title": poll.title,
+                "snapshot_state": "Complete",
+                "snapshot_poll_type_key": poll_type.type_key,
+                "snapshot_poll_type_label": poll_type.label,
+                "snapshot_poll_type_configuration_version": "1.0",
+                "snapshot_poll_type_config_hash": "cfg-hash",
+                "snapshot_provider_key": "society_erp",
+                "snapshot_provider_api_version": "1.0",
+                "snapshot_provider_data_version": "data-v1",
+                "snapshot_rule_key": "default",
+                "snapshot_rule_version": "1.0",
+                "snapshot_scope_json": '{"query":{},"resolved":[]}',
+                "snapshot_rule_config_json": "{}",
+                "snapshot_voter_hmac_key_version": "v1",
+                "snapshot_idempotency_hmac_key_version": "v1",
+                "snapshot_identity_hmac_key_version": "v1",
+                "snapshot_reference_encryption_key_version": "v1",
+                "snapshot_identity_encryption_key_version": "v1",
+                "snapshot_signing_key_version": "v1",
+                "snapshot_option_hash": opt_hash,
+                "eligible_voter_count": 0,
+                "status": "Open",
+            }, update_modified=False)
+            poll.reload()
+            snap_hash = hashlib.sha256(canonical_json_bytes(_persisted_snapshot_core(poll))).hexdigest()
+            frappe.db.set_value("Consensus Poll", poll.name, "eligibility_snapshot_hash", snap_hash, update_modified=False)
+            poll.reload()
+            return poll, opt_a
+
+        with (
+            patch("consensus.providers.registry.get_configured_provider", return_value=_MockProvider()),
+            patch("consensus.providers.registry.get_registered_provider", return_value=_MockProvider()),
+            patch("consensus.services.eligibility.get_registered_provider", return_value=_MockProvider()),
+            patch("consensus.security.crypto.resolve_secret", return_value=(TEST_KEY, "v1")),
+            patch("consensus.security.crypto._site", return_value="test.local"),
+        ):
+            # 1. Secret Ballot cannot enable allow_eligibility_amendments
+            with self.assertRaisesRegex(frappe.ValidationError, "Open Ballot"):
+                frappe.get_doc({
+                    "doctype": "Consensus Poll",
+                    "title": "Invalid Secret Amendment Poll",
+                    "poll_type": poll_type.name,
+                    "ballot_privacy": "Secret Ballot",
+                    "allow_eligibility_amendments": 1,
+                    "status": "Draft",
+                    "starts_at": now_datetime() - timedelta(hours=1),
+                    "ends_at": now_datetime() + timedelta(hours=1),
+                }).insert(ignore_permissions=True)
+
+            # 2. Secret Ballot rejects amend_add_voter
+            s_poll, _ = _make_sealed_poll("Secret Ballot", 0)
+            with self.assertRaises(frappe.ValidationError):
+                amend_add_voter(s_poll.name, "FLAT-S1", u1, 1.0, "Late owner")
+
+            # 3. Open Ballot with flag OFF rejects amend_add_voter
+            off_poll, _ = _make_sealed_poll("Open Ballot (Roll-Call)", 0)
+            with self.assertRaises(frappe.ValidationError):
+                amend_add_voter(off_poll.name, "FLAT-O1", u1, 1.0, "Late owner")
+
+            # 4. Open Ballot with flag ON allows add + unvoted update + reseal + audit log
+            poll, opt_a = _make_sealed_poll("Open Ballot (Roll-Call)", 1)
+            with self.assertRaises(frappe.ValidationError):
+                amend_add_voter(poll.name, "FLAT-101", u1, 2.0, "   ")  # blank reason rejected
+
+            added = amend_add_voter(poll.name, "FLAT-101", u1, 2.0, "Owner account linked after poll opened", context_ref="FLAT-101")
+            self.assertEqual(added["eligible_voter_count"], 1)
+            self.assertEqual(added["snapshot_amendment_count"], 1)
+            self.assertTrue(verify_eligibility_snapshot(poll.name))
+
+            # Duplicate user / voter_ref rejected
+            with self.assertRaises(frappe.ValidationError):
+                amend_add_voter(poll.name, "FLAT-101", u2, 1.0, "Duplicate flat")
+            with self.assertRaises(frappe.ValidationError):
+                amend_add_voter(poll.name, "FLAT-102", u1, 1.0, "Duplicate user")
+
+            # Update unvoted voter's linked user and weight
+            updated = amend_update_voter(poll.name, added["eligibility"], "Corrected email & UDS", new_voter_user=u2, new_voting_weight=2.5)
+            self.assertEqual(updated["voter_user"], u2)
+            self.assertEqual(updated["voting_weight"], 2.5)
+            self.assertEqual(updated["snapshot_amendment_count"], 2)
+            self.assertTrue(verify_eligibility_snapshot(poll.name))
+
+            # Newly amended voter u2 can vote
+            prev_user = frappe.session.user
+            try:
+                frappe.set_user(u2)
+                cast_vote(poll.name, opt_a.option_key, secrets.token_urlsafe(32))
+            finally:
+                frappe.set_user(prev_user)
+
+            # Already-voted eligibility cannot be amended
+            with self.assertRaisesRegex(frappe.ValidationError, "already cast"):
+                amend_update_voter(poll.name, added["eligibility"], "Attempted change after vote", new_voter_user=u3)
+
+            # Audit log contains both amendments
+            logs = list_eligibility_amendments(poll.name)
+            self.assertEqual(len(logs), 2)
+
+            # Closed poll blocks further amendments
+            close_poll(poll.name)
+            with self.assertRaises(frappe.ValidationError):
+                amend_add_voter(poll.name, "FLAT-103", u3, 1.0, "Too late")
+
+

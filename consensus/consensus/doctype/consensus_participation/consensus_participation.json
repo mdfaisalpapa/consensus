@@ -41,6 +41,23 @@
       "fieldtype": "Data",
       "label": "Authorization Method",
       "reqd": 1
+    },
+    {
+      "fieldname": "active_ballot",
+      "fieldtype": "Link",
+      "label": "Active Ballot (Open Ballot Only)",
+      "options": "Consensus Ballot"
+    },
+    {
+      "fieldname": "change_count",
+      "fieldtype": "Int",
+      "label": "Vote Change Count",
+      "default": "0"
+    },
+    {
+      "fieldname": "last_changed_on",
+      "fieldtype": "Datetime",
+      "label": "Last Changed On"
     }
   ],
   "permissions": [

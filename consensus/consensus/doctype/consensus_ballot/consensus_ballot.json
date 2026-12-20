@@ -71,6 +71,24 @@
       "label": "Hash Format Version",
       "reqd": 1,
       "default": "society-erp-v1"
+    },
+    {
+      "fieldname": "superseded",
+      "fieldtype": "Check",
+      "label": "Superseded",
+      "default": "0"
+    },
+    {
+      "fieldname": "superseded_on",
+      "fieldtype": "Datetime",
+      "label": "Superseded On"
+    },
+    {
+      "fieldname": "revision",
+      "fieldtype": "Int",
+      "label": "Revision",
+      "default": "1",
+      "reqd": 1
     }
   ],
   "permissions": [

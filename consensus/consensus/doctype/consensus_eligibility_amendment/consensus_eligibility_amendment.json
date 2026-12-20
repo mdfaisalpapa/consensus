@@ -1,0 +1,134 @@
+{
+  "doctype": "DocType",
+  "name": "Consensus Eligibility Amendment",
+  "module": "Consensus",
+  "autoname": "format:CNS-AMD-{YYYY}-{#####}",
+  "fields": [
+    {
+      "fieldname": "poll",
+      "fieldtype": "Link",
+      "label": "Poll",
+      "options": "Consensus Poll",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "action",
+      "fieldtype": "Select",
+      "label": "Action",
+      "options": "Add Voter\nUpdate Voter User\nUpdate Voter Weight",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "eligibility",
+      "fieldtype": "Link",
+      "label": "Eligibility Record",
+      "options": "Consensus Eligibility",
+      "reqd": 1
+    },
+    {
+      "fieldname": "context_ref",
+      "fieldtype": "Data",
+      "label": "Context Reference",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "voter_ref_digest",
+      "fieldtype": "Data",
+      "label": "Voter Reference Digest",
+      "reqd": 1
+    },
+    {
+      "fieldname": "previous_voter_user",
+      "fieldtype": "Link",
+      "label": "Previous Voter User",
+      "options": "User"
+    },
+    {
+      "fieldname": "new_voter_user",
+      "fieldtype": "Link",
+      "label": "New Voter User",
+      "options": "User",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "previous_weight",
+      "fieldtype": "Float",
+      "label": "Previous Voting Weight",
+      "precision": "3"
+    },
+    {
+      "fieldname": "new_weight",
+      "fieldtype": "Float",
+      "label": "New Voting Weight",
+      "precision": "3"
+    },
+    {
+      "fieldname": "previous_snapshot_hash",
+      "fieldtype": "Data",
+      "label": "Previous Snapshot Hash",
+      "reqd": 1
+    },
+    {
+      "fieldname": "new_snapshot_hash",
+      "fieldtype": "Data",
+      "label": "New Snapshot Hash",
+      "reqd": 1
+    },
+    {
+      "fieldname": "reason",
+      "fieldtype": "Small Text",
+      "label": "Reason",
+      "reqd": 1
+    },
+    {
+      "fieldname": "amended_by",
+      "fieldtype": "Link",
+      "label": "Amended By",
+      "options": "User",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "amended_on",
+      "fieldtype": "Datetime",
+      "label": "Amended On",
+      "reqd": 1
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1,
+      "write": 0,
+      "create": 0,
+      "delete": 0,
+      "report": 1,
+      "export": 1
+    },
+    {
+      "role": "Consensus Administrator",
+      "read": 1,
+      "write": 0,
+      "create": 0,
+      "delete": 0,
+      "report": 1,
+      "export": 1
+    },
+    {
+      "role": "Consensus Eligibility Officer",
+      "read": 1,
+      "write": 0,
+      "create": 0,
+      "delete": 0,
+      "report": 1,
+      "export": 1
+    }
+  ],
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "sort_field": "amended_on",
+  "sort_order": "DESC"
+}

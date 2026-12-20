@@ -23,7 +23,7 @@ def ballot_hash(poll_name, receipt_code, selected_option, option_label, weight, 
 def public_register_rows(poll_name: str) -> list[dict[str, Any]]:
     import frappe
     ballots = frappe.get_all(
-        "Consensus Ballot", filters={"poll": poll_name},
+        "Consensus Ballot", filters={"poll": poll_name, "superseded": 0},
         fields=["receipt_code", "selected_option", "selected_option_label", "voting_weight", "ballot_hash"],
         order_by="receipt_code asc",
     )

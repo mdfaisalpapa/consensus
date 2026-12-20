@@ -11,6 +11,10 @@
         verifiedOtp: false,
         key: null,
         receiptAvailable: false,
+        changingVote: false,
+        currentOptionKey: null,
+        currentOptionLabel: null,
+        currentRevision: null,
         currentTab: "active",
     };
 
@@ -70,6 +74,19 @@
         const user = frappe.session ? frappe.session.user : "guest";
         const storageKey = `consensus-idem:${user}:${poll}${eligName ? ":" + eligName : ""}`;
         return localStorage.getItem(storageKey) || sessionStorage.getItem(storageKey);
+    };
+
+    const generateFreshKey = () => {
+        const bytes = crypto.getRandomValues(new Uint8Array(32));
+        return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+    };
+
+    const setStoredKey = (poll, eligName, value) => {
+        const user = frappe.session ? frappe.session.user : "guest";
+        const storageKey = `consensus-idem:${user}:${poll}${eligName ? ":" + eligName : ""}`;
+        localStorage.setItem(storageKey, value);
+        sessionStorage.setItem(storageKey, value);
+        return value;
     };
 
     const formatDate = (dateStr) => {
@@ -185,7 +202,7 @@
                         </h5>
                         <div class="small text-muted mb-3">
                             <div class="mb-1">🏠 <strong>Unit / Flat:</strong> <span class="badge badge-light border text-dark">${poll.context_ref || "General Allocation"}</span></div>
-                            <div class="mb-1">⚖️ <strong>Voting Weight:</strong> ${parseFloat(poll.voting_weight || 1.0).toFixed(3)} UDS</div>
+                            <div class="mb-1">⚖️ <strong>Voting Weight:</strong> ${parseFloat(poll.voting_weight || 1.0).toFixed(3)}</div>
                             <div>📅 <strong>Window:</strong> ${formatDate(poll.starts_at)} – ${formatDate(poll.ends_at)}</div>
                         </div>
                     </div>
@@ -222,16 +239,25 @@
             state.key = existingKey || (state.activeEligibility ? getIdempotencyKey(pollName, state.activeEligibility.name) : null);
             state.selectedOption = null;
             state.verifiedOtp = false;
+            state.changingVote = false;
+            state.currentOptionKey = null;
+            state.currentOptionLabel = null;
+            state.currentRevision = null;
 
             const isVoted = state.activeEligibility && (state.activeEligibility.status === "Voted" || state.activeEligibility.eligibility_status === "Voted");
 
-            // Check if receipt is actually available in local session
+            // Check if receipt is actually available (local session for Secret Ballot, server lookup for Open Ballot)
             state.receiptAvailable = false;
-            if (isVoted && existingKey && state.activeEligibility) {
+            if (isVoted && state.activeEligibility && (existingKey || pollData.ballot_privacy === "Open Ballot (Roll-Call)")) {
                 try {
-                    const rec = await call("recover", { poll_name: pollName, idempotency_key: existingKey, eligibility_name: state.activeEligibility.name }, true);
+                    const rec = await call("recover", { poll_name: pollName, idempotency_key: existingKey || undefined, eligibility_name: state.activeEligibility.name }, true);
                     if (rec && rec.receipt_code) {
                         state.receiptAvailable = true;
+                        if (pollData.ballot_privacy === "Open Ballot (Roll-Call)") {
+                            state.currentOptionKey = rec.selected_option_key || null;
+                            state.currentOptionLabel = rec.selected_option_label || null;
+                            state.currentRevision = rec.revision || 1;
+                        }
                     }
                 } catch (_) {
                     state.receiptAvailable = false;
@@ -275,6 +301,7 @@
                     <div class="d-flex justify-content-between align-items-start flex-wrap mb-2">
                         <div>
                             <span class="badge ${statusBadgeClass} text-uppercase px-2 py-1 mb-2">${poll.status}</span>
+                            <span class="badge ${poll.ballot_privacy === "Open Ballot (Roll-Call)" ? "badge-info" : "badge-dark"} px-2 py-1 mb-2 ml-1">${poll.ballot_privacy || "Secret Ballot"}</span>
                             <h2 class="h4 font-weight-bold text-primary mb-1">${poll.title}</h2>
                         </div>
                         <div class="text-right">
@@ -290,7 +317,7 @@
                             <strong>🏠 Allocated Unit:</strong> ${elig ? (elig.context_ref || "General") : "N/A (Auditor View)"}
                         </div>
                         <div class="col-sm-4 mb-1 mb-sm-0">
-                            <strong>⚖️ Voting Weight:</strong> ${elig ? (parseFloat(elig.voting_weight || 1.0).toFixed(3) + " UDS") : "N/A"}
+                            <strong>⚖️ Voting Weight:</strong> ${elig ? parseFloat(elig.voting_weight || 1.0).toFixed(3) : "N/A"}
                         </div>
                         <div class="col-sm-4">
                             <strong>📅 Closes On:</strong> ${formatDate(poll.ends_at)}
@@ -326,21 +353,27 @@
             `;
         }
 
-        // Voting Options Card (Only if poll is Open and voter has NOT voted yet)
-        if (poll.status === "Open" && !isVoted) {
+        // Voting Options Card (if Open and not yet voted, OR changing vote in Open Ballot mode)
+        const isOpenBallot = poll.ballot_privacy === "Open Ballot (Roll-Call)";
+        const canChangeVote = Boolean(poll.status === "Open" && isVoted && isOpenBallot && poll.allow_vote_change);
+        const showVoteForm = poll.status === "Open" && (!isVoted || (canChangeVote && state.changingVote));
+        if (showVoteForm) {
             html += `
                 <div class="card shadow-sm border mb-4" id="voting-action-box">
-                    <div class="card-header bg-white font-weight-bold">
-                        <h5>Select an Option & Cast Ballot</h5>
+                    <div class="card-header bg-white font-weight-bold d-flex justify-content-between align-items-center">
+                        <h5 class="mb-0">${state.changingVote ? "Update Your Vote Selection" : "Select an Option & Cast Ballot"}</h5>
+                        ${state.changingVote ? `<button type="button" id="btn-cancel-change-vote" class="btn btn-outline-secondary btn-sm">Cancel</button>` : ""}
                     </div>
                     <div class="card-body">
+                        ${state.changingVote ? `<div class="alert alert-warning small mb-3">Updating your vote supersedes your previous selection and invalidates any previously downloaded PDF receipt. Please download the new receipt after confirming.</div>` : ""}
                         <div id="option-cards-container" class="mb-3">
                             ${poll.options.map((opt) => `
                                 <div class="option-select-card" data-key="${opt.option_key}">
                                     <div class="d-flex align-items-center">
-                                        <input type="radio" name="poll_option" id="opt_${opt.option_key}" value="${opt.option_key}" class="mr-2">
+                                        <input type="radio" name="poll_option" id="opt_${opt.option_key}" value="${opt.option_key}" class="mr-2" ${state.changingVote && state.currentOptionKey === opt.option_key ? "disabled" : ""}>
                                         <label for="opt_${opt.option_key}" class="mb-0 font-weight-bold flex-grow-1" style="cursor: pointer;">
                                             ${opt.frozen_label || opt.option_label}
+                                            ${state.changingVote && state.currentOptionKey === opt.option_key ? `<span class="badge badge-secondary ml-2">Current Selection</span>` : ""}
                                         </label>
                                     </div>
                                     ${opt.description ? `<div class="small text-muted ml-4 mt-1">${opt.description}</div>` : ""}
@@ -402,7 +435,7 @@
                         ` : ""}
 
                         <button type="button" id="btn-submit-vote" class="btn btn-primary btn-block font-weight-bold" ${poll.require_otp ? "disabled" : ""}>
-                            Review and Cast Anonymous Vote
+                            ${state.changingVote ? "Review and Update Vote" : (isOpenBallot ? "Review and Cast Roll-Call Vote" : "Review and Cast Anonymous Vote")}
                         </button>
                     </div>
                 </div>
@@ -414,12 +447,23 @@
             html += `
                 <div class="card shadow-sm border mb-4 border-success">
                     <div class="card-body">
-                        <div class="d-flex align-items-center mb-3">
-                            <span class="mr-2" style="font-size: 24px;">✅</span>
-                            <div>
-                                <h5 class="mb-0 text-success font-weight-bold">Your Participation Has Been Recorded</h5>
-                                <div class="small text-muted">Your vote is securely and anonymously logged into the cryptographic ballot register.</div>
+                        <div class="d-flex align-items-center mb-3 justify-content-between flex-wrap">
+                            <div class="d-flex align-items-center">
+                                <span class="mr-2" style="font-size: 24px;">✅</span>
+                                <div>
+                                    <h5 class="mb-0 text-success font-weight-bold">Your Participation Has Been Recorded</h5>
+                                    <div class="small text-muted">
+                                        ${isOpenBallot
+                                            ? `Recorded in the Open Ballot (Roll-Call) register${state.currentOptionLabel ? ` • Current Selection: <strong>${frappe.utils.escape_html(state.currentOptionLabel)}</strong>` : ""}${state.currentRevision && state.currentRevision > 1 ? ` (Rev ${state.currentRevision})` : ""}.`
+                                            : "Your vote is securely and anonymously logged into the cryptographic ballot register."}
+                                    </div>
+                                </div>
                             </div>
+                            ${canChangeVote && !state.changingVote ? `
+                                <button type="button" id="btn-start-change-vote" class="btn btn-outline-warning btn-sm font-weight-bold mt-2 mt-sm-0">
+                                    ✏️ Change My Vote
+                                </button>
+                            ` : ""}
                         </div>
 
                         ${state.receiptAvailable ? `
@@ -451,7 +495,8 @@
         }
 
         // Section: Associated Electorate & Voter Roll (Single unified button taking to publication with back link to poll)
-        if (poll.approved_publication_id || poll.publication_info) {
+        // Hidden when mid-poll eligibility amendments are enabled so voters aren't confused by the frozen baseline roll
+        if (!poll.allow_eligibility_amendments && (poll.approved_publication_id || poll.publication_info)) {
             const pub = poll.publication_info || {};
             const pubId = poll.approved_publication_id || pub.name;
             html += `
@@ -625,7 +670,21 @@
             });
         }
 
-        // Cast vote
+        // Change vote toggle buttons
+        $("btn-start-change-vote")?.addEventListener("click", () => {
+            state.changingVote = true;
+            state.selectedOption = null;
+            state.verifiedOtp = false;
+            renderPollDetail();
+        });
+        $("btn-cancel-change-vote")?.addEventListener("click", () => {
+            state.changingVote = false;
+            state.selectedOption = null;
+            state.verifiedOtp = false;
+            renderPollDetail();
+        });
+
+        // Cast or change vote
         const submitBtn = $("btn-submit-vote");
         if (submitBtn) {
             submitBtn.addEventListener("click", async () => {
@@ -638,15 +697,44 @@
                     return;
                 }
 
+                const isOpenBallot = poll.ballot_privacy === "Open Ballot (Roll-Call)";
+                const isChange = Boolean(state.changingVote && isOpenBallot && poll.allow_vote_change);
                 const selectedLabel = poll.options.find((o) => o.option_key === state.selectedOption)?.frozen_label || state.selectedOption;
-                const confirmed = window.confirm(`Confirm your vote for:\n\n"${selectedLabel}"\n\nOnce cast, your vote is recorded anonymously in the sealed register and cannot be changed. Proceed?`);
+                const confirmText = isChange
+                    ? `Confirm changing your vote to:\n\n"${selectedLabel}"\n\nYour previous selection and PDF receipt will be superseded. Proceed?`
+                    : (isOpenBallot && poll.allow_vote_change
+                        ? `Confirm your vote for:\n\n"${selectedLabel}"\n\nThis is an Open Ballot (Roll-Call). You can change your selection until the poll closes. Proceed?`
+                        : `Confirm your vote for:\n\n"${selectedLabel}"\n\nOnce cast, your vote is recorded anonymously in the sealed register and cannot be changed. Proceed?`);
+                const confirmed = window.confirm(confirmText);
                 if (!confirmed) return;
 
                 submitBtn.disabled = true;
-                submitBtn.textContent = "Submitting Anonymous Ballot…";
+                submitBtn.textContent = isChange ? "Updating Vote…" : (isOpenBallot ? "Submitting Roll-Call Vote…" : "Submitting Anonymous Ballot…");
 
                 try {
-                    const result = await call("cast", {
+                    if (isChange) {
+                        const newKey = generateFreshKey();
+                        const result = await call("change_vote", {
+                            poll_name: poll.poll,
+                            option_key: state.selectedOption,
+                            idempotency_key: newKey,
+                            eligibility_name: state.activeEligibility?.name,
+                        });
+                        if (state.activeEligibility) {
+                            setStoredKey(poll.poll, state.activeEligibility.name, newKey);
+                        }
+                        state.key = newKey;
+                        state.changingVote = false;
+                        state.currentOptionKey = state.selectedOption;
+                        state.currentOptionLabel = result?.selected_option_label || selectedLabel;
+                        state.currentRevision = result?.revision || (state.currentRevision || 1) + 1;
+                        state.receiptAvailable = true;
+                        message("Your vote has been updated successfully. Your previous PDF receipt is now superseded — please download your new signed receipt below.", true);
+                        renderPollDetail();
+                        return;
+                    }
+
+                    await call("cast", {
                         poll_name: poll.poll,
                         option_key: state.selectedOption,
                         idempotency_key: state.key,
@@ -664,12 +752,22 @@
                         storedPoll.eligibility_status = "Voted";
                     }
 
+                    if (isOpenBallot) {
+                        state.currentOptionKey = state.selectedOption;
+                        state.currentOptionLabel = selectedLabel;
+                        state.currentRevision = 1;
+                    }
                     state.receiptAvailable = true;
-                    message("Your anonymous vote has been recorded successfully. You can download your signed receipt below.", true);
+                    message(
+                        isOpenBallot
+                            ? "Your roll-call vote has been recorded successfully. You can download your signed receipt below."
+                            : "Your anonymous vote has been recorded successfully. You can download your signed receipt below.",
+                        true
+                    );
                     renderPollDetail();
                 } catch (e) {
                     submitBtn.disabled = false;
-                    submitBtn.textContent = "Review and Cast Anonymous Vote";
+                    submitBtn.textContent = isChange ? "Review and Update Vote" : (isOpenBallot ? "Review and Cast Roll-Call Vote" : "Review and Cast Anonymous Vote");
                     message(e.message);
                 }
             });

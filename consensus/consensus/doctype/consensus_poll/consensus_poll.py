@@ -34,6 +34,10 @@ class ConsensusPoll(Document):
             frappe.throw("A poll cannot open before its eligibility snapshot is complete.")
         if not self.ballot_privacy:
             self.ballot_privacy = "Secret Ballot"
+        if self.allow_vote_change and self.ballot_privacy != "Open Ballot (Roll-Call)":
+            frappe.throw("Vote change is only allowed for Open Ballot (Roll-Call) polls, not Secret Ballot polls.")
+        if getattr(self, "allow_eligibility_amendments", 0) and self.ballot_privacy != "Open Ballot (Roll-Call)":
+            frappe.throw("Eligibility amendments are only allowed for Open Ballot (Roll-Call) polls, not Secret Ballot polls.")
         if self.poll_type and not frappe.db.get_value("Consensus Poll Type", self.poll_type, "enabled"):
             frappe.throw("Select an enabled Consensus Poll Type.")
         if self.require_otp and not frappe.get_single("Voting Integration Settings").otp_enabled:
@@ -54,7 +58,7 @@ class ConsensusPoll(Document):
                 self.kiosk_auto_reset_seconds = 10
         original = self.get_doc_before_save()
         if original and original.snapshot_state == "Complete":
-            frozen_fields = ("title", "description", "poll_type", "ballot_privacy", "provider_key", "provider_api_version",
+            frozen_fields = ("title", "description", "poll_type", "ballot_privacy", "allow_vote_change", "allow_eligibility_amendments", "provider_key", "provider_api_version",
                 "starts_at", "ends_at", "scope_selections", "scope_selection_operator",
                 "scope_conditions", "scope_conditions_operator", "rule_key", "rule_config",
                 "require_otp", "allow_email_auth", "allow_telegram_auth", "telegram_bot_username",

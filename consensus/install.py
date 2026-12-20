@@ -43,7 +43,7 @@ def ensure_database_constraints():
     indexes = {
         "Consensus Eligibility": [["poll", "status"], ["voter_user", "status"]],
         "Consensus Participation": [["poll", "voter_user"]],
-        "Consensus Ballot": [["poll", "receipt_code"]],
+        "Consensus Ballot": [["poll", "receipt_code"], ["poll", "superseded"]],
     }
     for doctype, fields_list in indexes.items():
         if frappe.db.exists("DocType", doctype):

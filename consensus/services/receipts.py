@@ -185,7 +185,7 @@ def _signed_pdf(poll, ballot, identity):
 def receipt_bytes(poll_name: str, receipt_code: str, eligibility_name: str):
     poll = frappe.get_doc("Consensus Poll", poll_name)
     ballot = frappe.db.get_value(
-        "Consensus Ballot", {"poll": poll.name, "receipt_code": receipt_code},
+        "Consensus Ballot", {"poll": poll.name, "receipt_code": receipt_code, "superseded": 0},
         ["selected_option", "selected_option_label", "voting_weight", "cast_on", "ballot_hash",
          "receipt_code"], as_dict=True,
     )
@@ -198,9 +198,9 @@ def receipt_bytes(poll_name: str, receipt_code: str, eligibility_name: str):
     return _signed_pdf(poll, ballot, identity)
 
 
-def download_my_receipt(poll_name: str, idempotency_key: str, eligibility_name: str | None = None):
+def download_my_receipt(poll_name: str, idempotency_key: str | None = None, eligibility_name: str | None = None):
     from consensus.services.voting import _eligible, _user, get_my_vote
-    result = get_my_vote(poll_name, idempotency_key, eligibility_name=eligibility_name)
+    result = get_my_vote(poll_name, idempotency_key=idempotency_key, eligibility_name=eligibility_name)
     if not result or not result.get("receipt_code"):
         reason = result.get("reason") if isinstance(result, dict) else "No receipt can be recovered."
         frappe.throw(reason)
@@ -267,7 +267,7 @@ def verify_receipt_claims(poll_name: str, receipt_code: str, ballot_hash_claim: 
     if not match:
         return {"valid": False, "register_hash": register["register_hash"]}
     stored = frappe.db.get_value(
-        "Consensus Ballot", {"poll": poll_name, "receipt_code": receipt_code},
+        "Consensus Ballot", {"poll": poll_name, "receipt_code": receipt_code, "superseded": 0},
         ["selected_option", "voting_weight", "cast_on", "ballot_hash"], as_dict=True,
     )
     recomputed = ballot_hash(
@@ -445,7 +445,7 @@ def get_public_results(poll_name: str):
     results = []
     for option in options:
         ballots = frappe.get_all(
-            "Consensus Ballot", filters={"poll": poll_name, "selected_option": option.name},
+            "Consensus Ballot", filters={"poll": poll_name, "selected_option": option.name, "superseded": 0},
             fields=["voting_weight"],
         )
         results.append({

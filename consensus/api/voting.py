@@ -2,7 +2,12 @@
 import frappe
 
 from consensus.security.permissions import require_eligibility_officer, require_poll_administrator
-from consensus.services.eligibility import build_eligibility_snapshot
+from consensus.services.eligibility import (
+    amend_add_voter as amend_add_voter_service,
+    amend_update_voter as amend_update_voter_service,
+    build_eligibility_snapshot,
+    list_eligibility_amendments,
+)
 from consensus.services.receipts import (
     download_my_receipt,
     download_register_csv,
@@ -15,6 +20,7 @@ from consensus.services.receipts import (
 )
 from consensus.services.voting import (
     cast_vote,
+    change_vote as change_vote_service,
     close_poll,
     get_my_vote,
     open_poll,
@@ -27,6 +33,55 @@ from consensus.services.voting import (
 def build_snapshot(poll_name):
     require_eligibility_officer()
     return build_eligibility_snapshot(poll_name)
+
+
+@frappe.whitelist(methods=["POST"])
+def amend_add_voter(
+    poll_name,
+    voter_ref,
+    voter_user,
+    voting_weight,
+    reason,
+    context_ref=None,
+    voter_category=None,
+    identity_fields=None,
+):
+    fields = frappe.parse_json(identity_fields) if isinstance(identity_fields, str) else identity_fields
+    return amend_add_voter_service(
+        poll_name=poll_name,
+        voter_ref=voter_ref,
+        voter_user=voter_user,
+        voting_weight=voting_weight,
+        reason=reason,
+        context_ref=context_ref,
+        voter_category=voter_category,
+        identity_fields=fields,
+    )
+
+
+@frappe.whitelist(methods=["POST"])
+def amend_update_voter(
+    poll_name,
+    eligibility_name,
+    reason,
+    new_voter_user=None,
+    new_voting_weight=None,
+    identity_fields=None,
+):
+    fields = frappe.parse_json(identity_fields) if isinstance(identity_fields, str) else identity_fields
+    return amend_update_voter_service(
+        poll_name=poll_name,
+        eligibility_name=eligibility_name,
+        reason=reason,
+        new_voter_user=new_voter_user,
+        new_voting_weight=new_voting_weight,
+        identity_fields=fields,
+    )
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def list_amendments(poll_name):
+    return list_eligibility_amendments(poll_name)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -152,6 +207,14 @@ def get_poll_options(poll_name):
         "title": poll.frozen_title or poll.title,
         "description": poll.description or "",
         "status": poll.status,
+        "ballot_privacy": poll.ballot_privacy or "Secret Ballot",
+        "allow_vote_change": bool(
+            poll.ballot_privacy == "Open Ballot (Roll-Call)" and getattr(poll, "allow_vote_change", 0)
+        ),
+        "allow_eligibility_amendments": bool(
+            poll.ballot_privacy == "Open Ballot (Roll-Call)" and getattr(poll, "allow_eligibility_amendments", 0)
+        ),
+        "snapshot_amendment_count": int(getattr(poll, "snapshot_amendment_count", 0) or 0),
         "starts_at": poll.starts_at,
         "ends_at": poll.ends_at,
         "require_otp": bool(poll.require_otp),
@@ -190,16 +253,21 @@ def cast(poll_name, option_key, idempotency_key, eligibility_name=None):
 
 
 @frappe.whitelist(methods=["POST"])
-def recover(poll_name, idempotency_key, eligibility_name=None):
+def change_vote(poll_name, option_key, idempotency_key=None, eligibility_name=None):
+    return change_vote_service(poll_name, option_key, idempotency_key=idempotency_key, eligibility_name=eligibility_name)
+
+
+@frappe.whitelist(methods=["POST"])
+def recover(poll_name, idempotency_key=None, eligibility_name=None):
     try:
-        return get_my_vote(poll_name, idempotency_key, eligibility_name=eligibility_name)
+        return get_my_vote(poll_name, idempotency_key=idempotency_key, eligibility_name=eligibility_name)
     except frappe.PermissionError:
         return {"success": False, "recovered": False, "reason": "Your account is not allocated to vote in this poll."}
 
 
 @frappe.whitelist(methods=["POST"])
-def download_receipt(poll_name, idempotency_key, eligibility_name=None):
-    return download_my_receipt(poll_name, idempotency_key, eligibility_name=eligibility_name)
+def download_receipt(poll_name, idempotency_key=None, eligibility_name=None):
+    return download_my_receipt(poll_name, idempotency_key=idempotency_key, eligibility_name=eligibility_name)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -255,7 +323,7 @@ def get_ballot_canonical_text(poll_name, receipt_code):
     import json
     ballot = frappe.db.get_value(
         "Consensus Ballot",
-        {"poll": poll_name, "receipt_code": receipt_code},
+        {"poll": poll_name, "receipt_code": receipt_code, "superseded": 0},
         ["receipt_code", "selected_option", "selected_option_label", "voting_weight", "cast_on", "ballot_hash"],
         as_dict=True,
     )

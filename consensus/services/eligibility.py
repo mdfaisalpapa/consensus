@@ -402,3 +402,365 @@ def get_frozen_identity(eligibility_name: str) -> dict[str, Any]:
     if actual_commitment != row.identity_commitment:
         frappe.throw("Frozen receipt identity failed its HMAC commitment check.")
     return identity
+
+
+def _assert_open_ballot_amendments_allowed(poll, reason: str) -> str:
+    from consensus.security.permissions import require_eligibility_officer
+    require_eligibility_officer()
+    if poll.ballot_privacy != "Open Ballot (Roll-Call)" or not getattr(poll, "allow_eligibility_amendments", 0):
+        frappe.throw(
+            "Eligibility amendments are strictly allowed only for Open Ballot (Roll-Call) polls with amendments enabled.",
+            frappe.ValidationError,
+        )
+    if poll.snapshot_state != "Complete":
+        frappe.throw("Eligibility amendments require a completed eligibility snapshot.", frappe.ValidationError)
+    if poll.status not in ("Draft", "Scheduled", "Open"):
+        frappe.throw("Eligibility amendments cannot be made after a poll is closed or cancelled.", frappe.ValidationError)
+    clean_reason = (reason or "").strip()
+    if not clean_reason:
+        frappe.throw("A reason is required for every eligibility amendment.", frappe.ValidationError)
+    return clean_reason
+
+
+def _build_amendment_identity(poll, provider, voter_ref: str, voter_user: str, context_ref: str | None, identity_fields: list[dict[str, Any]] | None):
+    if identity_fields is not None:
+        raw_identity = {
+            "schema_key": "open-ballot-amendment",
+            "schema_version": "1.0",
+            "fields": identity_fields,
+        }
+        return _identity_payload(raw_identity)
+    try:
+        return _identity_payload(provider.get_receipt_identity(voter_ref, "receipt", None))
+    except Exception:
+        fallback = {
+            "schema_key": "open-ballot-amendment",
+            "schema_version": "1.0",
+            "fields": [
+                {"key": "context_ref", "label": "Reference", "value": str(context_ref or voter_ref), "display_order": 1, "required": True},
+                {"key": "voter_user", "label": "User", "value": str(voter_user), "display_order": 2, "required": True},
+            ],
+        }
+        return _identity_payload(fallback)
+
+
+def _compute_row_hash(
+    digest: str,
+    weight: float,
+    voter_user: str,
+    voter_category: str | None,
+    context_ref: str | None,
+    commitment: str,
+    schema_key: str,
+    schema_version: str,
+    scope_snapshot: list[Any],
+    provider_key: str,
+    provider_api_version: str,
+    rule_key: str,
+    rule_version: str,
+) -> str:
+    row_core = {
+        "voter_ref_digest": digest,
+        "voting_weight": f"{float(weight):.3f}",
+        "voter_user": voter_user,
+        "voter_category": voter_category,
+        "context_ref": context_ref,
+        "identity_commitment": commitment,
+        "identity_schema_key": schema_key,
+        "identity_schema_version": schema_version,
+        "scope_snapshot": scope_snapshot,
+        "provider": provider_key,
+        "provider_api_version": provider_api_version,
+        "rule_key": rule_key,
+        "rule_version": rule_version,
+    }
+    return hashlib.sha256(canonical_json_bytes(row_core)).hexdigest()
+
+
+def _recompute_and_seal_poll_snapshot(poll, new_eligible_count: int) -> tuple[str, str]:
+    previous_hash = poll.eligibility_snapshot_hash
+    cast_count = frappe.db.count("Consensus Participation", {"poll": poll.name})
+    pct = round((cast_count / new_eligible_count * 100.0), 2) if new_eligible_count else 0.0
+    frappe.db.set_value(
+        "Consensus Poll", poll.name,
+        {"eligible_voter_count": new_eligible_count, "ballots_cast_count": cast_count, "turnout_percentage": pct},
+        update_modified=False,
+    )
+    poll.reload()
+    new_hash = hashlib.sha256(canonical_json_bytes(_persisted_snapshot_core(poll))).hexdigest()
+    new_amendment_count = int(getattr(poll, "snapshot_amendment_count", 0) or 0) + 1
+    frappe.db.set_value(
+        "Consensus Poll", poll.name,
+        {"eligibility_snapshot_hash": new_hash, "snapshot_amendment_count": new_amendment_count},
+        update_modified=False,
+    )
+    return previous_hash, new_hash
+
+
+def amend_add_voter(
+    poll_name: str,
+    voter_ref: str,
+    voter_user: str,
+    voting_weight: float,
+    reason: str,
+    context_ref: str | None = None,
+    voter_category: str | None = None,
+    identity_fields: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Add a missing eligible voter to an Open Ballot (Roll-Call) poll and reseal its snapshot hash."""
+    frappe.db.get_value("Consensus Poll", poll_name, "name", for_update=True)
+    poll = frappe.get_doc("Consensus Poll", poll_name)
+    clean_reason = _assert_open_ballot_amendments_allowed(poll, reason)
+
+    if not isinstance(voter_ref, str) or not voter_ref.strip():
+        frappe.throw("A stable voter reference is required.", frappe.ValidationError)
+    voter_ref = voter_ref.strip()
+    if not voter_user or not frappe.db.exists("User", voter_user):
+        frappe.throw("Voter user must be an existing Frappe User.", frappe.ValidationError)
+    try:
+        weight = float(voting_weight)
+    except (TypeError, ValueError):
+        frappe.throw("Voting weight must be a valid number.", frappe.ValidationError)
+    if not math.isfinite(weight) or weight <= 0:
+        frappe.throw("Voting weight must be a finite positive number.", frappe.ValidationError)
+
+    provider = get_registered_provider(poll.snapshot_provider_key)
+    poll_type = frappe.get_doc("Consensus Poll Type", poll.poll_type)
+    allocation_mode = getattr(poll_type, "allocation_mode", "Single Allocation Per User") or "Single Allocation Per User"
+    effective_context_ref = context_ref or voter_ref
+
+    if allocation_mode == "Multiple Allocations Per User":
+        if frappe.db.exists("Consensus Eligibility", {"poll": poll.name, "voter_user": voter_user, "context_ref": effective_context_ref}):
+            frappe.throw("This user is already allocated for this context reference in this poll.", frappe.ValidationError)
+    else:
+        if frappe.db.exists("Consensus Eligibility", {"poll": poll.name, "voter_user": voter_user}):
+            frappe.throw("This user is already allocated to vote in this poll.", frappe.ValidationError)
+
+    voter_version = poll.snapshot_voter_hmac_key_version
+    ref_version = poll.snapshot_reference_encryption_key_version
+    identity_version = poll.snapshot_identity_encryption_key_version
+    identity_hmac_version = poll.snapshot_identity_hmac_key_version
+    digest = voter_reference_digest(poll.snapshot_provider_key, poll.name, voter_ref, voter_version)
+    if frappe.db.exists("Consensus Eligibility", {"poll": poll.name, "voter_ref_digest": digest}):
+        frappe.throw("A voter with this voter reference already exists in this poll.", frappe.ValidationError)
+
+    identity, schema_key, schema_version = _build_amendment_identity(
+        poll, provider, voter_ref, voter_user, effective_context_ref, identity_fields
+    )
+    encrypted_ref = encrypt_protected_value(
+        voter_ref.encode(), "provider_reference_encryption", ref_version,
+        poll_name=poll.name, provider_key=poll.snapshot_provider_key, voter_ref_digest=digest,
+    )
+    encrypted_identity = encrypt_protected_value(
+        _json(identity).encode(), "identity_snapshot_encryption", identity_version,
+        poll_name=poll.name, provider_key=poll.snapshot_provider_key, voter_ref_digest=digest,
+    )
+    commitment = identity_snapshot_commitment(
+        poll.name, poll.snapshot_provider_key, digest, schema_key, schema_version,
+        identity["fields"], identity_hmac_version,
+    )
+    scope = frappe.parse_json(poll.snapshot_scope_json or "{}")
+    resolved_scope = scope.get("resolved", []) if isinstance(scope, dict) else []
+    row_hash = _compute_row_hash(
+        digest, weight, voter_user, voter_category, effective_context_ref,
+        commitment, schema_key, schema_version, resolved_scope,
+        poll.snapshot_provider_key, poll.snapshot_provider_api_version,
+        poll.snapshot_rule_key, poll.snapshot_rule_version,
+    )
+    elig = frappe.get_doc({
+        "doctype": "Consensus Eligibility",
+        "poll": poll.name,
+        "voter_ref_digest": digest,
+        "encrypted_voter_reference": encrypted_ref["ciphertext"],
+        "reference_nonce": encrypted_ref["nonce"],
+        "reference_key_version": encrypted_ref["key_version"],
+        "provider_key": poll.snapshot_provider_key,
+        "provider_api_version": poll.snapshot_provider_api_version,
+        "rule_key": poll.snapshot_rule_key,
+        "rule_version": poll.snapshot_rule_version,
+        "scope_snapshot_json": _json(resolved_scope),
+        "voter_user": voter_user,
+        "voter_category": voter_category,
+        "context_ref": effective_context_ref,
+        "encrypted_identity_snapshot": encrypted_identity["ciphertext"],
+        "identity_nonce": encrypted_identity["nonce"],
+        "identity_key_version": encrypted_identity["key_version"],
+        "identity_schema_key": schema_key,
+        "identity_schema_version": schema_version,
+        "identity_commitment": commitment,
+        "identity_hmac_key_version": identity_hmac_version,
+        "voting_weight": weight,
+        "status": "Eligible",
+        "snapshot_hash": row_hash,
+    }).insert(ignore_permissions=True)
+
+    new_count = frappe.db.count("Consensus Eligibility", {"poll": poll.name})
+    prev_hash, new_hash = _recompute_and_seal_poll_snapshot(poll, new_count)
+    amendment = frappe.get_doc({
+        "doctype": "Consensus Eligibility Amendment",
+        "poll": poll.name,
+        "action": "Add Voter",
+        "eligibility": elig.name,
+        "context_ref": effective_context_ref,
+        "voter_ref_digest": digest,
+        "new_voter_user": voter_user,
+        "new_weight": weight,
+        "previous_snapshot_hash": prev_hash,
+        "new_snapshot_hash": new_hash,
+        "reason": clean_reason,
+        "amended_by": frappe.session.user,
+        "amended_on": now_datetime(),
+    }).insert(ignore_permissions=True)
+
+    return {
+        "amendment": amendment.name,
+        "eligibility": elig.name,
+        "eligible_voter_count": new_count,
+        "snapshot_hash": new_hash,
+        "snapshot_amendment_count": int(frappe.db.get_value("Consensus Poll", poll.name, "snapshot_amendment_count") or 0),
+    }
+
+
+def amend_update_voter(
+    poll_name: str,
+    eligibility_name: str,
+    reason: str,
+    new_voter_user: str | None = None,
+    new_voting_weight: float | None = None,
+    identity_fields: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Update an unvoted voter's linked user or weight in an Open Ballot (Roll-Call) poll and reseal."""
+    frappe.db.get_value("Consensus Poll", poll_name, "name", for_update=True)
+    poll = frappe.get_doc("Consensus Poll", poll_name)
+    clean_reason = _assert_open_ballot_amendments_allowed(poll, reason)
+
+    frappe.db.get_value("Consensus Eligibility", eligibility_name, "name", for_update=True)
+    elig = frappe.get_doc("Consensus Eligibility", eligibility_name)
+    if elig.poll != poll.name:
+        frappe.throw("Eligibility record does not belong to this poll.", frappe.ValidationError)
+    if elig.status != "Eligible" or frappe.db.exists("Consensus Participation", {"poll": poll.name, "eligibility": elig.name}):
+        frappe.throw("Cannot amend a voter who has already cast a vote.", frappe.ValidationError)
+    if new_voter_user is None and new_voting_weight is None:
+        frappe.throw("Provide a new voter user or voting weight to update.", frappe.ValidationError)
+
+    prev_user = elig.voter_user
+    prev_weight = float(elig.voting_weight)
+    updated_user = prev_user
+    updated_weight = prev_weight
+    action = None
+
+    if new_voter_user is not None and new_voter_user != prev_user:
+        if not frappe.db.exists("User", new_voter_user):
+            frappe.throw("New voter user must be an existing Frappe User.", frappe.ValidationError)
+        poll_type = frappe.get_doc("Consensus Poll Type", poll.poll_type)
+        allocation_mode = getattr(poll_type, "allocation_mode", "Single Allocation Per User") or "Single Allocation Per User"
+        if allocation_mode == "Multiple Allocations Per User":
+            dup = frappe.db.exists("Consensus Eligibility", {
+                "poll": poll.name, "voter_user": new_voter_user,
+                "context_ref": elig.context_ref, "name": ["!=", elig.name],
+            })
+        else:
+            dup = frappe.db.exists("Consensus Eligibility", {
+                "poll": poll.name, "voter_user": new_voter_user, "name": ["!=", elig.name],
+            })
+        if dup:
+            frappe.throw("The new voter user already has an eligibility allocation in this poll.", frappe.ValidationError)
+        updated_user = new_voter_user
+        action = "Update Voter User"
+
+    if new_voting_weight is not None:
+        try:
+            w = float(new_voting_weight)
+        except (TypeError, ValueError):
+            frappe.throw("Voting weight must be a valid number.", frappe.ValidationError)
+        if not math.isfinite(w) or w <= 0:
+            frappe.throw("Voting weight must be a finite positive number.", frappe.ValidationError)
+        if round(w, 3) != round(prev_weight, 3):
+            updated_weight = w
+            action = action or "Update Voter Weight"
+
+    if not action:
+        frappe.throw("No changes detected for this eligibility record.", frappe.ValidationError)
+
+    updates: dict[str, Any] = {
+        "voter_user": updated_user,
+        "voting_weight": updated_weight,
+    }
+    schema_key = elig.identity_schema_key
+    schema_version = elig.identity_schema_version
+    commitment = elig.identity_commitment
+    if identity_fields is not None:
+        identity, schema_key, schema_version = _identity_payload({
+            "schema_key": "open-ballot-amendment",
+            "schema_version": "1.0",
+            "fields": identity_fields,
+        })
+        encrypted_identity = encrypt_protected_value(
+            _json(identity).encode(), "identity_snapshot_encryption", elig.identity_key_version,
+            poll_name=poll.name, provider_key=elig.provider_key, voter_ref_digest=elig.voter_ref_digest,
+        )
+        commitment = identity_snapshot_commitment(
+            poll.name, elig.provider_key, elig.voter_ref_digest, schema_key, schema_version,
+            identity["fields"], elig.identity_hmac_key_version,
+        )
+        updates.update({
+            "encrypted_identity_snapshot": encrypted_identity["ciphertext"],
+            "identity_nonce": encrypted_identity["nonce"],
+            "identity_schema_key": schema_key,
+            "identity_schema_version": schema_version,
+            "identity_commitment": commitment,
+        })
+
+    scope_snapshot = frappe.parse_json(elig.scope_snapshot_json or "[]")
+    updates["snapshot_hash"] = _compute_row_hash(
+        elig.voter_ref_digest, updated_weight, updated_user, elig.voter_category, elig.context_ref,
+        commitment, schema_key, schema_version, scope_snapshot,
+        elig.provider_key, elig.provider_api_version, elig.rule_key, elig.rule_version,
+    )
+    frappe.db.set_value("Consensus Eligibility", elig.name, updates, update_modified=False)
+
+    current_count = frappe.db.count("Consensus Eligibility", {"poll": poll.name})
+    prev_hash, new_hash = _recompute_and_seal_poll_snapshot(poll, current_count)
+    amendment = frappe.get_doc({
+        "doctype": "Consensus Eligibility Amendment",
+        "poll": poll.name,
+        "action": action,
+        "eligibility": elig.name,
+        "context_ref": elig.context_ref,
+        "voter_ref_digest": elig.voter_ref_digest,
+        "previous_voter_user": prev_user,
+        "new_voter_user": updated_user,
+        "previous_weight": prev_weight,
+        "new_weight": updated_weight,
+        "previous_snapshot_hash": prev_hash,
+        "new_snapshot_hash": new_hash,
+        "reason": clean_reason,
+        "amended_by": frappe.session.user,
+        "amended_on": now_datetime(),
+    }).insert(ignore_permissions=True)
+
+    return {
+        "amendment": amendment.name,
+        "eligibility": elig.name,
+        "voter_user": updated_user,
+        "voting_weight": updated_weight,
+        "snapshot_hash": new_hash,
+        "snapshot_amendment_count": int(frappe.db.get_value("Consensus Poll", poll.name, "snapshot_amendment_count") or 0),
+    }
+
+
+def list_eligibility_amendments(poll_name: str) -> list[dict[str, Any]]:
+    from consensus.security.permissions import require_eligibility_officer
+    require_eligibility_officer()
+    return frappe.get_all(
+        "Consensus Eligibility Amendment",
+        filters={"poll": poll_name},
+        fields=[
+            "name", "action", "eligibility", "context_ref",
+            "previous_voter_user", "new_voter_user",
+            "previous_weight", "new_weight",
+            "previous_snapshot_hash", "new_snapshot_hash",
+            "reason", "amended_by", "amended_on",
+        ],
+        order_by="amended_on desc",
+    )

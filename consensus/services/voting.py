@@ -86,7 +86,10 @@ def send_voting_otp(poll_name: str, eligibility_name: str | None = None, channel
     _assert_voting_enabled(poll)
     _assert_poll_open(poll)
     eligibility = _eligible(poll.name, user, eligibility_name=eligibility_name)
-    if eligibility.status != "Eligible":
+    can_change_vote = (
+        poll.ballot_privacy == "Open Ballot (Roll-Call)" and bool(getattr(poll, "allow_vote_change", 0))
+    )
+    if eligibility.status != "Eligible" and not (can_change_vote and eligibility.status == "Voted"):
         frappe.throw("A vote has already been recorded for this voter.")
     if not poll.require_otp:
         return {"success": True, "otp_required": False}
@@ -244,14 +247,14 @@ def cast_vote(poll_name: str, option_name: str, idempotency_key: str, eligibilit
     idem = idempotency_digest(poll.name, eligibility.voter_ref_digest, idempotency_key, key_version)
     existing_participation = frappe.db.get_value(
         "Consensus Participation", {"poll": poll.name, "voter_ref_digest": eligibility.voter_ref_digest},
-        ["name", "voter_user"], as_dict=True, for_update=True,
+        ["name", "voter_user", "active_ballot"], as_dict=True, for_update=True,
     )
     if existing_participation:
         if existing_participation.voter_user != user:
             frappe.throw("Participation is already recorded for this eligibility.", frappe.PermissionError)
         ballot = frappe.db.get_value(
             "Consensus Ballot",
-            {"poll": poll.name, "idempotency_hmac_key_version": key_version, "idempotency_digest": idem},
+            {"poll": poll.name, "idempotency_hmac_key_version": key_version, "idempotency_digest": idem, "superseded": 0},
             ["receipt_code", "selected_option_label", "voting_weight", "cast_on", "ballot_hash"],
             as_dict=True, for_update=True,
         )
@@ -283,18 +286,14 @@ def cast_vote(poll_name: str, option_name: str, idempotency_key: str, eligibilit
     receipt_code = secrets.token_urlsafe(24)
     weight = float(eligibility.voting_weight)
     ballot_hash_value = ballot_hash(poll.name, receipt_code, option.name, option.frozen_label, weight, cast_on)
-    frappe.get_doc({
-        "doctype": "Consensus Participation", "poll": poll.name,
-        "eligibility": eligibility.name, "voter_ref_digest": eligibility.voter_ref_digest,
-        "voter_user": user, "participated_on": cast_on,
-        "authorization_method": "Frappe User + OTP" if poll.require_otp else "Frappe User",
-    }).insert(ignore_permissions=True)
+    is_open_ballot = poll.ballot_privacy == "Open Ballot (Roll-Call)"
     ballot_doc = frappe.get_doc({
         "doctype": "Consensus Ballot", "poll": poll.name, "receipt_code": receipt_code,
         "selected_option": option.name, "selected_option_key": option.option_key,
         "selected_option_label": option.frozen_label, "voting_weight": weight,
         "cast_on": cast_on, "ballot_hash": ballot_hash_value, "idempotency_digest": idem,
         "idempotency_hmac_key_version": key_version, "hash_format_version": "society-erp-v1",
+        "superseded": 0, "revision": 1,
     }).insert(ignore_permissions=True)
     # Frappe forces session user into owner fields; replace with the service account
     # within this same transaction to avoid a direct participation-to-ballot metadata link.
@@ -302,6 +301,14 @@ def cast_vote(poll_name: str, option_name: str, idempotency_key: str, eligibilit
         "Consensus Ballot", ballot_doc.name,
         {"owner": "Administrator", "modified_by": "Administrator"}, update_modified=False,
     )
+    frappe.get_doc({
+        "doctype": "Consensus Participation", "poll": poll.name,
+        "eligibility": eligibility.name, "voter_ref_digest": eligibility.voter_ref_digest,
+        "voter_user": user, "participated_on": cast_on,
+        "authorization_method": "Frappe User + OTP" if poll.require_otp else "Frappe User",
+        "active_ballot": ballot_doc.name if is_open_ballot else None,
+        "change_count": 0,
+    }).insert(ignore_permissions=True)
     frappe.db.set_value("Consensus Eligibility", eligibility.name, "status", "Voted", update_modified=False)
     cast_count = frappe.db.count("Consensus Participation", {"poll": poll.name})
     eligible = poll.eligible_voter_count or 1
@@ -328,7 +335,131 @@ def cast_vote(poll_name: str, option_name: str, idempotency_key: str, eligibilit
     }
 
 
-def _dispatch_cast_notification(poll, eligibility, cast_on):
+def change_vote(
+    poll_name: str,
+    option_name: str,
+    idempotency_key: str | None = None,
+    eligibility_name: str | None = None,
+):
+    """Replace an existing vote in an Open Ballot (Roll-Call) poll using soft-supersede."""
+    user = _user()
+    poll = frappe.get_doc("Consensus Poll", poll_name)
+    _assert_voting_enabled(poll)
+    if poll.ballot_privacy != "Open Ballot (Roll-Call)" or not getattr(poll, "allow_vote_change", 0):
+        frappe.throw(
+            "Changing a cast vote is only allowed for Open Ballot (Roll-Call) polls with vote change enabled.",
+            frappe.ValidationError,
+        )
+
+    _locked_row("Consensus Poll", poll.name)
+    poll.reload()
+    if poll.ballot_privacy != "Open Ballot (Roll-Call)" or not getattr(poll, "allow_vote_change", 0):
+        frappe.throw(
+            "Changing a cast vote is only allowed for Open Ballot (Roll-Call) polls with vote change enabled.",
+            frappe.ValidationError,
+        )
+    _assert_poll_open(poll)
+
+    eligibility = _eligible(poll.name, user, eligibility_name=eligibility_name, lock=True)
+    if poll.snapshot_state != "Complete" or eligibility.status != "Voted":
+        frappe.throw("Only a voter who has already cast a vote can change their vote.")
+
+    participation = frappe.db.get_value(
+        "Consensus Participation",
+        {"poll": poll.name, "voter_ref_digest": eligibility.voter_ref_digest},
+        ["name", "voter_user", "active_ballot", "change_count"],
+        as_dict=True,
+        for_update=True,
+    )
+    if not participation or participation.voter_user != user:
+        frappe.throw("Participation record not found for this authenticated voter.", frappe.PermissionError)
+    if not participation.active_ballot:
+        frappe.throw("No linked active ballot exists for this participation record.", frappe.ValidationError)
+
+    old_ballot = frappe.db.get_value(
+        "Consensus Ballot",
+        {"name": participation.active_ballot, "poll": poll.name, "superseded": 0},
+        ["name", "selected_option", "selected_option_key", "revision"],
+        as_dict=True,
+        for_update=True,
+    )
+    if not old_ballot:
+        frappe.throw("Active ballot could not be located for update.", frappe.ValidationError)
+
+    option = frappe.db.get_value(
+        "Consensus Poll Option",
+        {"option_key": option_name, "poll": poll.name, "enabled": 1},
+        ["name", "option_key", "frozen_label"],
+        as_dict=True,
+    )
+    if not option or not option.frozen_label:
+        frappe.throw("Select an enabled option belonging to this poll.")
+    if option.name == old_ballot.selected_option:
+        frappe.throw("You have already selected this option.")
+
+    _assert_otp(poll, user, eligibility)
+
+    key_version = poll.snapshot_idempotency_hmac_key_version
+    effective_key = idempotency_key or secrets.token_urlsafe(32)
+    idem = idempotency_digest(poll.name, eligibility.voter_ref_digest, effective_key, key_version)
+    if frappe.db.exists("Consensus Ballot", {
+        "poll": poll.name, "idempotency_hmac_key_version": key_version, "idempotency_digest": idem,
+    }):
+        frappe.throw("A fresh idempotency key is required to change your vote.")
+
+    changed_on = now_datetime()
+    receipt_code = secrets.token_urlsafe(24)
+    weight = float(eligibility.voting_weight)
+    new_revision = int(old_ballot.revision or 1) + 1
+    ballot_hash_value = ballot_hash(poll.name, receipt_code, option.name, option.frozen_label, weight, changed_on)
+
+    frappe.db.set_value(
+        "Consensus Ballot", old_ballot.name,
+        {"superseded": 1, "superseded_on": changed_on},
+        update_modified=False,
+    )
+    new_ballot = frappe.get_doc({
+        "doctype": "Consensus Ballot", "poll": poll.name, "receipt_code": receipt_code,
+        "selected_option": option.name, "selected_option_key": option.option_key,
+        "selected_option_label": option.frozen_label, "voting_weight": weight,
+        "cast_on": changed_on, "ballot_hash": ballot_hash_value, "idempotency_digest": idem,
+        "idempotency_hmac_key_version": key_version, "hash_format_version": "society-erp-v1",
+        "superseded": 0, "revision": new_revision,
+    }).insert(ignore_permissions=True)
+    frappe.db.set_value(
+        "Consensus Ballot", new_ballot.name,
+        {"owner": "Administrator", "modified_by": "Administrator"}, update_modified=False,
+    )
+    frappe.db.set_value(
+        "Consensus Participation", participation.name,
+        {
+            "active_ballot": new_ballot.name,
+            "change_count": int(participation.change_count or 0) + 1,
+            "last_changed_on": changed_on,
+        },
+        update_modified=False,
+    )
+
+    if poll.require_otp:
+        frappe.db.after_commit.add(
+            lambda: frappe.cache().delete_value(
+                _otp_cache_key("verified", poll.name, user, eligibility.voter_ref_digest)
+            )
+        )
+
+    if getattr(poll, "send_cast_confirmation", True):
+        _dispatch_cast_notification(poll, eligibility, changed_on, is_change=True)
+
+    return {
+        "success": True, "changed": True, "poll": poll.name,
+        "receipt_code": receipt_code, "voting_weight": weight,
+        "selected_option_label": option.frozen_label,
+        "cast_on": changed_on, "ballot_hash": ballot_hash_value,
+        "revision": new_revision,
+    }
+
+
+def _dispatch_cast_notification(poll, eligibility, cast_on, is_change: bool = False):
     """Enqueues zero-knowledge notification to voter out-of-band channels."""
     try:
         provider = __import__("consensus.providers.registry", fromlist=["get_registered_provider"]).get_registered_provider(
@@ -347,7 +478,11 @@ def _dispatch_cast_notification(poll, eligibility, cast_on):
                 "poll_name": poll.name,
                 "poll_title": poll.title,
                 "cast_on": str(cast_on),
-                "notice": "A vote has been successfully cast and recorded in the cryptographic ledger for your account.",
+                "notice": (
+                    "Your vote selection has been updated in the poll register."
+                    if is_change
+                    else "A vote has been successfully cast and recorded in the cryptographic ledger for your account."
+                ),
             }
 
             channels = []
@@ -374,27 +509,40 @@ def _dispatch_cast_notification(poll, eligibility, cast_on):
         frappe.log_error(title=f"Cast confirmation notification failed for {poll.name}")
 
 
-def get_my_vote(poll_name: str, idempotency_key: str, eligibility_name: str | None = None):
+def get_my_vote(poll_name: str, idempotency_key: str | None = None, eligibility_name: str | None = None):
     """Authenticated receipt recovery; eligibility is re-established independently."""
     user = _user()
     poll = frappe.get_doc("Consensus Poll", poll_name)
     _assert_voting_enabled(poll)
     eligibility = _eligible(poll.name, user, eligibility_name=eligibility_name)
+    participation = frappe.db.get_value(
+        "Consensus Participation",
+        {"poll": poll.name, "voter_ref_digest": eligibility.voter_ref_digest, "voter_user": user},
+        ["name", "active_ballot", "change_count", "last_changed_on"],
+        as_dict=True,
+    )
+    if not participation:
+        return {"success": False, "recovered": False, "reason": "No participation is recorded for this authenticated voter."}
+    if poll.ballot_privacy == "Open Ballot (Roll-Call)" and participation.active_ballot:
+        ballot = frappe.db.get_value(
+            "Consensus Ballot",
+            {"name": participation.active_ballot, "poll": poll.name, "superseded": 0},
+            ["receipt_code", "selected_option_key", "selected_option_label", "voting_weight", "cast_on", "ballot_hash", "revision"],
+            as_dict=True,
+        )
+        if not ballot:
+            return {"success": False, "recovered": False, "reason": "No active ballot was found for this voter."}
+        return {"success": True, "recovered": True, "poll": poll.name, "change_count": int(participation.change_count or 0), **ballot}
+    if not idempotency_key:
+        return {"success": False, "recovered": False, "reason": "An idempotency key is required to recover a secret ballot receipt."}
     digest = idempotency_digest(
         poll.name, eligibility.voter_ref_digest, idempotency_key,
         poll.snapshot_idempotency_hmac_key_version,
     )
-    participation = frappe.db.get_value(
-        "Consensus Participation",
-        {"poll": poll.name, "voter_ref_digest": eligibility.voter_ref_digest, "voter_user": user},
-        "name",
-    )
-    if not participation:
-        return {"success": False, "recovered": False, "reason": "No participation is recorded for this authenticated voter."}
     ballot = frappe.db.get_value(
         "Consensus Ballot",
         {"poll": poll.name, "idempotency_hmac_key_version": poll.snapshot_idempotency_hmac_key_version,
-         "idempotency_digest": digest},
+         "idempotency_digest": digest, "superseded": 0},
         ["receipt_code", "selected_option_label", "voting_weight", "cast_on", "ballot_hash"],
         as_dict=True,
     )

@@ -57,6 +57,29 @@
       "in_list_view": 1
     },
     {
+      "fieldname": "allow_vote_change",
+      "fieldtype": "Check",
+      "label": "Allow Vote Change (Open Ballot Only)",
+      "default": "0",
+      "depends_on": "eval:doc.ballot_privacy=='Open Ballot (Roll-Call)'",
+      "description": "Allow voters to change their selection before the poll closes. Available only for Open Ballot (Roll-Call) polls."
+    },
+    {
+      "fieldname": "allow_eligibility_amendments",
+      "fieldtype": "Check",
+      "label": "Allow Eligibility Amendments (Open Ballot Only)",
+      "default": "0",
+      "depends_on": "eval:doc.ballot_privacy=='Open Ballot (Roll-Call)'",
+      "description": "Allow eligibility officers to add missing voters or update unvoted voters while the poll is open. Strictly disabled for Secret Ballot polls."
+    },
+    {
+      "fieldname": "snapshot_amendment_count",
+      "fieldtype": "Int",
+      "label": "Snapshot Amendments",
+      "default": "0",
+      "read_only": 1
+    },
+    {
       "fieldtype": "Section Break",
       "label": "Voting Window"
     },
