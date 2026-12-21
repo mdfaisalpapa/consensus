@@ -120,17 +120,20 @@ def _make_pdf(poll, ballot, identity):
     drawing.add(widget)
     is_open_ballot = getattr(poll, "ballot_privacy", "Secret Ballot") == "Open Ballot (Roll-Call)"
     qr_desc = (
-        "Scan this QR code to verify your recorded vote claims directly against the published register. "
-        "The cryptographic ballot hash confirms your final vote was counted accurately."
+        "Scan this QR code after the poll closes and the register is published to verify your recorded vote "
+        "claims directly against the published register. The cryptographic ballot hash confirms your final vote "
+        "was counted accurately."
         if is_open_ballot
-        else "Scan this QR code to compare your anonymous ballot claims directly against the published register. "
-        "The cryptographic ballot hash confirms your vote was counted without revealing voter identity."
+        else "Scan this QR code after the poll closes and the register is published to compare your anonymous "
+        "ballot claims directly against the published register. The cryptographic ballot hash confirms your vote "
+        "was counted without revealing voter identity."
     )
     qr_info = Paragraph(
         f"<font size=8><b>Receipt Verification QR Code</b><br/>"
         f"{qr_desc}<br/>"
-        "<i>Note: Digital signature verification is provided natively in Adobe Acrobat Reader. "
-        "Click the digital signature block below to view certificate properties and validation status.</i></font>",
+        "<i>Note: QR register verification becomes available only after voting closes and the register is published. "
+        "Digital signature verification is provided natively in Adobe Acrobat Reader &mdash; click the digital "
+        "signature block below to view certificate properties and validation status.</i></font>",
         styles["Normal"]
     )
     qr_table = Table([[drawing, qr_info]], colWidths=[30*mm, 144*mm])
