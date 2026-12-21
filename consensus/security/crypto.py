@@ -33,6 +33,12 @@ def _site() -> str:
     site = getattr(frappe.local, "site", None)
     if not site:
         raise SecretResolutionError("Consensus cryptographic operation requires a site context.")
+    site_path = getattr(frappe.local, "site_path", None)
+    if site_path:
+        import os
+        real_name = os.path.basename(os.path.realpath(site_path))
+        if real_name:
+            return real_name
     return str(site)
 
 
