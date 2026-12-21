@@ -473,13 +473,21 @@
                                     📥 Download Cryptographically Signed Receipt (PDF)
                                 </button>
                             </div>
-                            <div class="alert alert-info border small mb-0">
-                                <strong>ℹ️ Signed Receipt Verified in Device Session:</strong><br>
-                                To guarantee 100% voter privacy, the application database contains zero relational links or foreign keys connecting your voter identity to your cast ballot. Your signed receipt and verification keys are held in your local browser session.
-                                <br><br>
-                                <strong>Receipt download is available only from this voter device (while browser session storage is preserved) and cannot be retrieved or regenerated from the Application Server subsequently.</strong>
-                                Please download and save your digitally signed receipt now for your records.
-                            </div>
+                            ${isOpenBallot ? `
+                                <div class="alert alert-info border small mb-0">
+                                    <strong>ℹ️ Digitally Signed Receipt Available:</strong><br>
+                                    This is an Open Ballot (Roll-Call) poll. You can download your digitally signed PDF receipt from any logged-in device.
+                                    ${canChangeVote ? "<br><br>If you change your vote before the poll closes, any previously downloaded receipt is superseded &mdash; please download the updated receipt." : ""}
+                                </div>
+                            ` : `
+                                <div class="alert alert-info border small mb-0">
+                                    <strong>ℹ️ Signed Receipt Verified in Device Session:</strong><br>
+                                    To guarantee 100% voter privacy, the application database contains zero relational links or foreign keys connecting your voter identity to your cast ballot. Your signed receipt and verification keys are held in your local browser session.
+                                    <br><br>
+                                    <strong>Receipt download is available only from this voter device (while browser session storage is preserved) and cannot be retrieved or regenerated from the Application Server subsequently.</strong>
+                                    Please download and save your digitally signed receipt now for your records.
+                                </div>
+                            `}
                         ` : `
                             <!-- Receipt NOT available in this device session/cache -->
                             <div class="alert alert-secondary border small mb-0">

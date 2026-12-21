@@ -86,7 +86,10 @@ def _make_pdf(poll, ballot, identity):
         Spacer(1, 4*mm),
     ])
     rows = [["Poll", poll.frozen_title or poll.title], ["Poll reference", poll.name]]
+    is_one_vote_per_flat = getattr(poll, "rule_key", None) == "one_vote_per_flat"
     for field in sorted(fields, key=lambda item: (item.get("display_order", 0), item.get("key", ""))):
+        if is_one_vote_per_flat and field.get("key") == "uds":
+            continue
         rows.append([field.get("label", field["key"]), field.get("value", "")])
     rows.extend([
         ["Selected option", ballot.selected_option_label],
@@ -115,10 +118,17 @@ def _make_pdf(poll, ballot, identity):
     x1, y1, x2, y2 = widget.getBounds()
     drawing = Drawing(26*mm, 26*mm, transform=[26*mm/(x2-x1),0,0,26*mm/(y2-y1),0,0])
     drawing.add(widget)
+    is_open_ballot = getattr(poll, "ballot_privacy", "Secret Ballot") == "Open Ballot (Roll-Call)"
+    qr_desc = (
+        "Scan this QR code to verify your recorded vote claims directly against the published register. "
+        "The cryptographic ballot hash confirms your final vote was counted accurately."
+        if is_open_ballot
+        else "Scan this QR code to compare your anonymous ballot claims directly against the published register. "
+        "The cryptographic ballot hash confirms your vote was counted without revealing voter identity."
+    )
     qr_info = Paragraph(
-        "<font size=8><b>Receipt Verification QR Code</b><br/>"
-        "Scan this QR code to compare your anonymous ballot claims directly against the published register. "
-        "The cryptographic ballot hash confirms your vote was counted without revealing voter identity.<br/>"
+        f"<font size=8><b>Receipt Verification QR Code</b><br/>"
+        f"{qr_desc}<br/>"
         "<i>Note: Digital signature verification is provided natively in Adobe Acrobat Reader. "
         "Click the digital signature block below to view certificate properties and validation status.</i></font>",
         styles["Normal"]
