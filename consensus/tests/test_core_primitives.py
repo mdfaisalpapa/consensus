@@ -1279,4 +1279,98 @@ class TestCorePrimitives(FrappeTestCase):
             with self.assertRaises(frappe.ValidationError):
                 amend_add_voter(poll.name, "FLAT-103", u3, 1.0, "Too late")
 
+    def test_casted_voters_view_list_open_ballot_only_while_open(self):
+        import secrets
+        from unittest.mock import patch
+        from consensus.api.voting import get_casted_voters
+        from consensus.services.voting import cast_vote, close_poll
+
+        class _MockProvider:
+            key = "society_erp"
+            api_version = "1.0"
+
+        with (
+            patch("consensus.providers.registry.get_configured_provider", return_value=_MockProvider()),
+            patch("consensus.providers.registry.get_registered_provider", return_value=_MockProvider()),
+            patch("consensus.services.eligibility.get_registered_provider", return_value=_MockProvider()),
+            patch("consensus.security.crypto.resolve_secret", return_value=(TEST_KEY, "v1")),
+            patch("consensus.security.crypto._site", return_value="test.local"),
+        ):
+            poll_type = frappe.get_doc({
+                "doctype": "Consensus Poll Type",
+                "type_key": f"view-list-{secrets.token_hex(4)}",
+                "label": "View List Test",
+                "enabled": 1,
+                "allocation_mode": "Single Allocation Per User",
+            }).insert(ignore_permissions=True)
+
+            def _setup_open_poll(privacy):
+                poll = frappe.get_doc({
+                    "doctype": "Consensus Poll",
+                    "title": f"ViewList {privacy} {secrets.token_hex(3)}",
+                    "poll_type": poll_type.name,
+                    "ballot_privacy": privacy,
+                    "status": "Draft",
+                    "starts_at": now_datetime() - timedelta(hours=1),
+                    "ends_at": now_datetime() + timedelta(hours=1),
+                    "send_cast_confirmation": 0,
+                }).insert(ignore_permissions=True)
+                opt = frappe.get_doc({
+                    "doctype": "Consensus Poll Option",
+                    "poll": poll.name,
+                    "option_label": "Approve Resolution",
+                    "frozen_label": "Approve Resolution",
+                    "display_order": 1,
+                    "enabled": 1,
+                }).insert(ignore_permissions=True)
+                frappe.db.set_value("Consensus Poll", poll.name, {
+                    "snapshot_state": "Complete",
+                    "snapshot_provider_key": "society_erp",
+                    "snapshot_idempotency_hmac_key_version": "v1",
+                    "eligible_voter_count": 1,
+                    "status": "Open",
+                }, update_modified=False)
+                poll.reload()
+                elig = frappe.get_doc({
+                    "doctype": "Consensus Eligibility",
+                    "poll": poll.name,
+                    "voter_ref_digest": f"dig-{secrets.token_hex(6)}",
+                    "provider_key": "society_erp",
+                    "provider_api_version": "1.0",
+                    "encrypted_voter_reference": "enc-ref",
+                    "reference_nonce": "nonce-ref",
+                    "reference_key_version": "v1",
+                    "rule_key": "default",
+                    "rule_version": "1.0",
+                    "voter_user": "Administrator",
+                    "context_ref": "TA1-101",
+                    "encrypted_identity_snapshot": "enc-id",
+                    "identity_nonce": "nonce-id",
+                    "identity_key_version": "id-v1",
+                    "identity_schema_key": "schema-v1",
+                    "identity_schema_version": "1.0",
+                    "identity_commitment": "commit-hex",
+                    "identity_hmac_key_version": "hmac-v1",
+                    "snapshot_hash": "hash-hex",
+                    "status": "Eligible",
+                    "voting_weight": 1.0,
+                }).insert(ignore_permissions=True)
+                cast_vote(poll.name, opt.option_key, secrets.token_urlsafe(24), eligibility_name=elig.name)
+                return poll
+
+            open_roll_call = _setup_open_poll("Open Ballot (Roll-Call)")
+            res = get_casted_voters(open_roll_call.name)
+            self.assertEqual(len(res["voters"]), 1)
+            self.assertEqual(res["voters"][0]["selected_option_label"], "Approve Resolution")
+
+            # Secret Ballot is blocked even while Open
+            open_secret = _setup_open_poll("Secret Ballot")
+            with self.assertRaises(frappe.PermissionError):
+                get_casted_voters(open_secret.name)
+
+            # Closed Open Ballot is blocked once no longer Open
+            close_poll(open_roll_call.name)
+            with self.assertRaises(frappe.ValidationError):
+                get_casted_voters(open_roll_call.name)
+
 

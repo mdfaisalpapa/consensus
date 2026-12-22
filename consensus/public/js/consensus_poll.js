@@ -220,7 +220,7 @@ function render_participation_stats(frm) {
             </div>
             <div>
                 <strong>${cast_count}</strong> Votes Cast of <strong>${eligible_count}</strong> Eligible Voters
-                ${["Open", "Closed"].includes(frm.doc.status)
+                ${frm.doc.status === "Open" && frm.doc.ballot_privacy === "Open Ballot (Roll-Call)"
                     ? `<a href="#" class="consensus-view-casted-voters ml-2 small font-weight-bold">${__("View List")}</a>`
                     : ""}
             </div>
@@ -597,18 +597,22 @@ function open_amend_update_voter_dialog(frm) {
 }
 
 function open_casted_voters_dialog(frm) {
+    if (frm.doc.status !== "Open" || frm.doc.ballot_privacy !== "Open Ballot (Roll-Call)") {
+        frappe.msgprint(__("Cast vote list is available only while an Open Ballot (Roll-Call) poll is Open."));
+        return;
+    }
     let search_timer = null;
     const esc = (val) => frappe.utils.escape_html(String(val == null ? "" : val));
 
     const d = new frappe.ui.Dialog({
-        title: __("Voters Who Have Cast Votes — {0}", [frm.doc.name]),
+        title: __("Cast Votes (Open Ballot) — {0}", [frm.doc.name]),
         size: "large",
         fields: [
             {
                 fieldname: "search_query",
                 fieldtype: "Data",
-                label: __("Search Casted Voters (Flat No / Email / Auth Method)"),
-                description: __("Lists participation records only; ballot choices remain protected."),
+                label: __("Search Casted Voters (Flat No / Email / Vote / Auth Method)"),
+                description: __("Open Ballot (Roll-Call): displays each voter's current cast selection while the poll is Open."),
             },
             {
                 fieldname: "voters_html",
@@ -653,6 +657,7 @@ function open_casted_voters_dialog(frm) {
                                 <th style="width: 45px;">#</th>
                                 <th>Flat / Context</th>
                                 <th>Voter Email</th>
+                                <th>Vote Cast</th>
                                 <th class="text-right">Weight</th>
                                 <th>Cast Time</th>
                                 <th>Method</th>
@@ -664,11 +669,15 @@ function open_casted_voters_dialog(frm) {
             rows.forEach((r, idx) => {
                 const cast_ts = r.participated_on ? frappe.datetime.str_to_user(r.participated_on) : "-";
                 const changes = cint(r.change_count);
+                const vote_label = r.selected_option_label
+                    ? `<span class="badge badge-primary">${esc(r.selected_option_label)}</span>`
+                    : `<span class="text-muted">-</span>`;
                 html += `
                     <tr>
                         <td class="text-muted">${idx + 1}</td>
                         <td><strong>${esc(r.context_ref || "-")}</strong></td>
                         <td>${esc(r.voter_user)}</td>
+                        <td>${vote_label}</td>
                         <td class="text-right">${flt(r.voting_weight).toFixed(3)}</td>
                         <td class="text-nowrap">${esc(cast_ts)}</td>
                         <td><span class="badge badge-light border">${esc(r.authorization_method || "-")}</span></td>

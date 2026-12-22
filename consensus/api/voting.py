@@ -118,11 +118,15 @@ def get_casted_voters(poll_name, query="", limit=200):
     poll = frappe.db.get_value(
         "Consensus Poll",
         poll_name,
-        ["name", "status", "eligible_voter_count"],
+        ["name", "status", "ballot_privacy", "eligible_voter_count"],
         as_dict=True,
     )
     if not poll:
         frappe.throw("Poll not found.", frappe.DoesNotExistError)
+    if (poll.ballot_privacy or "Secret Ballot") != "Open Ballot (Roll-Call)":
+        frappe.throw("Cast vote list is available only for Open Ballot (Roll-Call) polls.", frappe.PermissionError)
+    if poll.status != "Open":
+        frappe.throw("Cast vote list is available only while the poll is Open.", frappe.ValidationError)
 
     q = (query or "").strip()
     row_limit = min(max(int(limit or 200), 1), 1500)
@@ -132,7 +136,8 @@ def get_casted_voters(poll_name, query="", limit=200):
         params["like_q"] = f"%{q}%"
         where_search = (
             "AND (e.context_ref LIKE %(like_q)s OR p.voter_user LIKE %(like_q)s "
-            "OR e.voter_category LIKE %(like_q)s OR p.authorization_method LIKE %(like_q)s)"
+            "OR e.voter_category LIKE %(like_q)s OR p.authorization_method LIKE %(like_q)s "
+            "OR b.selected_option_label LIKE %(like_q)s)"
         )
 
     rows = frappe.db.sql(
@@ -147,9 +152,13 @@ def get_casted_voters(poll_name, query="", limit=200):
             p.participated_on,
             p.authorization_method,
             p.change_count,
-            p.last_changed_on
+            p.last_changed_on,
+            b.selected_option_label,
+            b.selected_option_key
         FROM `tabConsensus Participation` p
         LEFT JOIN `tabConsensus Eligibility` e ON e.name = p.eligibility
+        LEFT JOIN `tabConsensus Ballot` b
+            ON b.name = p.active_ballot AND b.poll = p.poll AND IFNULL(b.superseded, 0) = 0
         WHERE p.poll = %(poll)s
           {where_search}
         ORDER BY p.participated_on DESC, e.context_ref ASC
@@ -167,6 +176,8 @@ def get_casted_voters(poll_name, query="", limit=200):
             SELECT COUNT(*)
             FROM `tabConsensus Participation` p
             LEFT JOIN `tabConsensus Eligibility` e ON e.name = p.eligibility
+            LEFT JOIN `tabConsensus Ballot` b
+                ON b.name = p.active_ballot AND b.poll = p.poll AND IFNULL(b.superseded, 0) = 0
             WHERE p.poll = %(poll)s
               {where_search}
             """,
@@ -176,6 +187,7 @@ def get_casted_voters(poll_name, query="", limit=200):
     return {
         "poll": poll.name,
         "status": poll.status,
+        "ballot_privacy": poll.ballot_privacy,
         "total_cast": int(total_cast or 0),
         "matched_count": int(matched_count or 0),
         "eligible_voter_count": int(poll.eligible_voter_count or 0),
@@ -196,6 +208,7 @@ def download_casted_voters_csv(poll_name):
         "Flat / Context Ref",
         "Voter User (Email)",
         "Category",
+        "Vote Cast",
         "Voting Weight",
         "Participated On",
         "Authorization Method",
@@ -207,6 +220,7 @@ def download_casted_voters_csv(poll_name):
             row.get("context_ref") or "",
             row.get("voter_user") or "",
             row.get("voter_category") or "",
+            row.get("selected_option_label") or "",
             f"{float(row.get('voting_weight') or 0):.3f}",
             str(row.get("participated_on") or ""),
             row.get("authorization_method") or "",
