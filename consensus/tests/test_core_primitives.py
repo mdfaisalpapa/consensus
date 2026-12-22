@@ -1368,9 +1368,21 @@ class TestCorePrimitives(FrappeTestCase):
             with self.assertRaises(frappe.PermissionError):
                 get_casted_voters(open_secret.name)
 
+            # Running option tally is available for Open Ballot while Open
+            from consensus.api.voting import get_running_option_tally
+            tally = get_running_option_tally(open_roll_call.name)
+            self.assertEqual(len(tally["options"]), 1)
+            self.assertEqual(tally["options"][0]["option_label"], "Approve Resolution")
+            self.assertEqual(tally["options"][0]["ballot_count"], 1)
+
+            with self.assertRaises(frappe.PermissionError):
+                get_running_option_tally(open_secret.name)
+
             # Closed Open Ballot is blocked once no longer Open
             close_poll(open_roll_call.name)
             with self.assertRaises(frappe.ValidationError):
                 get_casted_voters(open_roll_call.name)
+            with self.assertRaises(frappe.ValidationError):
+                get_running_option_tally(open_roll_call.name)
 
 

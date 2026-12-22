@@ -209,6 +209,8 @@ function render_participation_stats(frm) {
     const badge_class = turnout_pct >= 50 ? "badge-success" : (turnout_pct > 0 ? "badge-primary" : "badge-secondary");
     const indicator_color = turnout_pct >= 50 ? "green" : (turnout_pct > 0 ? "blue" : "orange");
 
+    const is_open_roll_call = frm.doc.status === "Open" && frm.doc.ballot_privacy === "Open Ballot (Roll-Call)";
+
     frm.dashboard.clear_headline();
     frm.dashboard.set_headline_alert(
         `<div class="d-flex align-items-center justify-content-between flex-wrap" style="gap: 15px;">
@@ -218,10 +220,13 @@ function render_participation_stats(frm) {
                     ${turnout_pct}% Turnout
                 </span>
             </div>
-            <div>
-                <strong>${cast_count}</strong> Votes Cast of <strong>${eligible_count}</strong> Eligible Voters
-                ${frm.doc.status === "Open" && frm.doc.ballot_privacy === "Open Ballot (Roll-Call)"
-                    ? `<a href="#" class="consensus-view-casted-voters ml-2 small font-weight-bold">${__("View List")}</a>`
+            <div class="d-flex align-items-center flex-wrap" style="gap: 8px;">
+                <span><strong>${cast_count}</strong> Votes Cast of <strong>${eligible_count}</strong> Eligible Voters</span>
+                ${is_open_roll_call
+                    ? `<a href="#" class="consensus-view-casted-voters small font-weight-bold">${__("View List")}</a>`
+                    : ""}
+                ${is_open_roll_call
+                    ? `<span class="consensus-running-tally d-inline-flex align-items-center flex-wrap" style="gap: 6px;"></span>`
                     : ""}
             </div>
             <div class="text-muted small">
@@ -239,6 +244,27 @@ function render_participation_stats(frm) {
             e.preventDefault();
             open_casted_voters_dialog(frm);
         });
+
+    if (is_open_roll_call) {
+        frappe.call({
+            method: "consensus.api.voting.get_running_option_tally",
+            args: { poll_name: frm.doc.name },
+            type: "GET",
+            quiet: true,
+            error: () => {},
+            callback: (r) => {
+                const opts = (r && r.message && r.message.options) || [];
+                const $host = $headline_host.find(".consensus-running-tally");
+                if (!$host.length || !opts.length) return;
+                const chips = opts.map((o) => {
+                    const label = frappe.utils.escape_html(o.option_label || o.option_key || "");
+                    const count = parseInt(o.ballot_count || 0, 10);
+                    return `<span class="badge badge-light border text-dark" style="font-size: 12px; padding: 3px 7px;">${label}: <strong>${count}</strong></span>`;
+                });
+                $host.html(`<span class="text-muted small">|</span> ${chips.join(" ")}`);
+            },
+        });
+    }
 }
 
 function render_poll_results_dashboard(frm) {

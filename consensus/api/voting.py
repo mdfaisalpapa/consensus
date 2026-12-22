@@ -196,6 +196,61 @@ def get_casted_voters(poll_name, query="", limit=200):
 
 
 @frappe.whitelist(methods=["GET", "POST"])
+def get_running_option_tally(poll_name):
+    require_eligibility_officer()
+    poll = frappe.db.get_value(
+        "Consensus Poll",
+        poll_name,
+        ["name", "status", "ballot_privacy", "eligible_voter_count"],
+        as_dict=True,
+    )
+    if not poll:
+        frappe.throw("Poll not found.", frappe.DoesNotExistError)
+    if (poll.ballot_privacy or "Secret Ballot") != "Open Ballot (Roll-Call)":
+        frappe.throw("Running vote tally is available only for Open Ballot (Roll-Call) polls.", frappe.PermissionError)
+    if poll.status != "Open":
+        frappe.throw("Running vote tally is available only while the poll is Open.", frappe.ValidationError)
+
+    rows = frappe.db.sql(
+        """
+        SELECT
+            COALESCE(o.option_key, b.selected_option_key) AS option_key,
+            COALESCE(NULLIF(o.option_label, ''), NULLIF(o.frozen_label, ''), b.selected_option_label, b.selected_option_key) AS option_label,
+            COUNT(b.name) AS ballot_count,
+            COALESCE(SUM(b.voting_weight), 0) AS total_weight
+        FROM `tabConsensus Ballot` b
+        INNER JOIN `tabConsensus Participation` p
+            ON p.active_ballot = b.name AND p.poll = b.poll
+        LEFT JOIN `tabConsensus Poll Option` o
+            ON o.poll = b.poll AND o.option_key = b.selected_option_key
+        WHERE b.poll = %(poll)s
+          AND IFNULL(b.superseded, 0) = 0
+        GROUP BY option_key, option_label
+        ORDER BY ballot_count DESC, option_label ASC
+        """,
+        {"poll": poll_name},
+        as_dict=True,
+    )
+    total_cast = frappe.db.count("Consensus Participation", {"poll": poll_name})
+    return {
+        "poll": poll.name,
+        "status": poll.status,
+        "ballot_privacy": poll.ballot_privacy,
+        "total_cast": int(total_cast or 0),
+        "eligible_voter_count": int(poll.eligible_voter_count or 0),
+        "options": [
+            {
+                "option_key": r.option_key,
+                "option_label": r.option_label,
+                "ballot_count": int(r.ballot_count or 0),
+                "total_weight": float(r.total_weight or 0.0),
+            }
+            for r in rows
+        ],
+    }
+
+
+@frappe.whitelist(methods=["GET", "POST"])
 def download_casted_voters_csv(poll_name):
     import csv
     import io
