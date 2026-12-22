@@ -6,7 +6,9 @@ frappe.ui.form.on("Consensus Poll", {
     refresh(frm) {
         if (frm.is_new()) return;
         const roles = frappe.user_roles || [];
-        if (!roles.includes("System Manager") && !roles.includes("Consensus Administrator")) return;
+        const is_admin = roles.includes("System Manager") || roles.includes("Consensus Administrator");
+        const is_elig_officer = is_admin || roles.includes("Consensus Eligibility Officer");
+        if (!is_elig_officer) return;
 
         setup_scope_picker(frm);
         render_participation_stats(frm);
@@ -325,6 +327,30 @@ function setup_electorate_and_register_buttons(frm) {
         }, __("Electorate & Audit"));
     }
 
+    const can_amend =
+        frm.doc.ballot_privacy === "Open Ballot (Roll-Call)" &&
+        cint(frm.doc.allow_eligibility_amendments) === 1 &&
+        frm.doc.snapshot_state === "Complete" &&
+        ["Draft", "Scheduled", "Open"].includes(frm.doc.status);
+
+    if (can_amend) {
+        frm.add_custom_button(__("➕ Amend: Add Voter"), () => {
+            open_amend_add_voter_dialog(frm, pub_id);
+        }, __("Electorate & Audit"));
+
+        frm.add_custom_button(__("✏️ Amend: Update Voter"), () => {
+            open_amend_update_voter_dialog(frm);
+        }, __("Electorate & Audit"));
+    }
+
+    if (cint(frm.doc.snapshot_amendment_count) > 0 || can_amend) {
+        const count = cint(frm.doc.snapshot_amendment_count);
+        frm.add_custom_button(__("📝 Electorate Amendments ({0})", [count]), () => {
+            frappe.route_options = { poll: frm.doc.name };
+            frappe.set_route("List", "Consensus Eligibility Amendment", "List");
+        }, __("Electorate & Audit"));
+    }
+
     if (frm.doc.status === "Closed" && frm.doc.register_published) {
         frm.add_custom_button(__("🗳️ Anonymous Published Register"), () => {
             window.open(`/consensus-register?poll=${encodeURIComponent(frm.doc.name)}`, "_blank");
@@ -337,5 +363,216 @@ function setup_electorate_and_register_buttons(frm) {
         frm.add_custom_button(__("📥 Download Register PDF"), () => {
             window.open(`/api/method/consensus.api.voting.download_public_register_pdf?poll_name=${encodeURIComponent(frm.doc.name)}`, "_blank");
         }, __("Electorate & Audit"));
+    }
+}
+
+function open_amend_add_voter_dialog(frm, pub_id) {
+    let manual_ref = false;
+    const d = new frappe.ui.Dialog({
+        title: __("Amend Electorate: Add Voter"),
+        fields: [
+            {
+                fieldname: "context_ref",
+                fieldtype: "Data",
+                label: __("Context / Flat Reference"),
+                description: __("e.g. TA1-1006"),
+                onchange() {
+                    const ctx = (d.get_value("context_ref") || "").trim();
+                    if (!manual_ref && ctx) {
+                        d.set_value("voter_ref", pub_id ? `${pub_id}:${ctx}` : ctx);
+                    }
+                },
+            },
+            {
+                fieldname: "voter_ref",
+                fieldtype: "Data",
+                label: __("Provider Voter Reference"),
+                reqd: 1,
+                default: pub_id ? `${pub_id}:` : "",
+                description: __("Must match provider format, e.g. <Publication>:<Flat No>"),
+                onchange() {
+                    const val = (d.get_value("voter_ref") || "").trim();
+                    const ctx = (d.get_value("context_ref") || "").trim();
+                    const expected = pub_id ? `${pub_id}:${ctx}` : ctx;
+                    if (val && val !== expected && val !== `${pub_id}:`) {
+                        manual_ref = true;
+                    }
+                },
+            },
+            {
+                fieldname: "voter_user",
+                fieldtype: "Link",
+                options: "User",
+                label: __("Voter User (Email)"),
+                reqd: 1,
+                description: __("Must be an existing Frappe User account"),
+            },
+            {
+                fieldname: "voting_weight",
+                fieldtype: "Float",
+                label: __("Voting Weight"),
+                reqd: 1,
+                default: 1,
+            },
+            {
+                fieldname: "voter_category",
+                fieldtype: "Data",
+                label: __("Voter Category"),
+                default: "Residential Owner",
+            },
+            {
+                fieldname: "reason",
+                fieldtype: "Small Text",
+                label: __("Audit Reason"),
+                reqd: 1,
+            },
+        ],
+        primary_action_label: __("Add Voter & Reseal Snapshot"),
+        async primary_action(values) {
+            const r = await frappe.call({
+                method: "consensus.api.voting.amend_add_voter",
+                args: {
+                    poll_name: frm.doc.name,
+                    voter_ref: values.voter_ref,
+                    voter_user: values.voter_user,
+                    voting_weight: values.voting_weight,
+                    context_ref: values.context_ref || null,
+                    voter_category: values.voter_category || null,
+                    reason: values.reason,
+                },
+                freeze: true,
+                freeze_message: __("Adding voter and resealing snapshot..."),
+            });
+            if (r.message) {
+                frappe.show_alert({
+                    message: __("Added voter ({0}). New eligible count: {1}", [
+                        r.message.amendment,
+                        r.message.eligible_voter_count,
+                    ]),
+                    indicator: "green",
+                });
+                d.hide();
+                frm.reload_doc();
+            }
+        },
+    });
+    d.show();
+}
+
+function open_amend_update_voter_dialog(frm) {
+    let voter_map = {};
+    let search_timer = null;
+
+    const d = new frappe.ui.Dialog({
+        title: __("Amend Electorate: Update Voter"),
+        fields: [
+            {
+                fieldname: "search_query",
+                fieldtype: "Data",
+                label: __("Filter Unvoted Voters (Flat No / Email)"),
+                description: __("Type to search eligible voters who have not yet cast a ballot"),
+            },
+            {
+                fieldname: "eligibility_name",
+                fieldtype: "Select",
+                label: __("Eligible Unvoted Voter"),
+                reqd: 1,
+                onchange() {
+                    const selected = d.get_value("eligibility_name");
+                    const row = voter_map[selected];
+                    if (row) {
+                        d.set_value("current_voter_user", row.voter_user || "");
+                        d.set_value("new_voter_user", row.voter_user || "");
+                        d.set_value("new_voting_weight", flt(row.voting_weight));
+                    }
+                },
+            },
+            {
+                fieldname: "current_voter_user",
+                fieldtype: "Data",
+                label: __("Current Voter User (Email)"),
+                read_only: 1,
+            },
+            {
+                fieldname: "new_voter_user",
+                fieldtype: "Link",
+                options: "User",
+                label: __("New Voter User (Email)"),
+                description: __("Select updated Frappe User email"),
+            },
+            {
+                fieldname: "new_voting_weight",
+                fieldtype: "Float",
+                label: __("New Voting Weight"),
+            },
+            {
+                fieldname: "reason",
+                fieldtype: "Small Text",
+                label: __("Audit Reason"),
+                reqd: 1,
+            },
+        ],
+        primary_action_label: __("Update Voter & Reseal Snapshot"),
+        async primary_action(values) {
+            const r = await frappe.call({
+                method: "consensus.api.voting.amend_update_voter",
+                args: {
+                    poll_name: frm.doc.name,
+                    eligibility_name: values.eligibility_name,
+                    new_voter_user: values.new_voter_user || null,
+                    new_voting_weight: values.new_voting_weight,
+                    reason: values.reason,
+                },
+                freeze: true,
+                freeze_message: __("Updating voter and resealing snapshot..."),
+            });
+            if (r.message) {
+                frappe.show_alert({
+                    message: __("Updated voter ({0}) -> {1}", [
+                        r.message.amendment,
+                        r.message.voter_user,
+                    ]),
+                    indicator: "green",
+                });
+                d.hide();
+                frm.reload_doc();
+            }
+        },
+    });
+
+    const load_voters = async (q) => {
+        const r = await frappe.call({
+            method: "consensus.api.voting.search_amendable_voters",
+            args: { poll_name: frm.doc.name, query: q || "" },
+        });
+        const rows = r.message || [];
+        voter_map = {};
+        const options = rows.map((row) => {
+            voter_map[row.name] = row;
+            const ctx = row.context_ref ? `${row.context_ref} — ` : "";
+            return {
+                value: row.name,
+                label: `${ctx}${row.voter_user} (Weight: ${flt(row.voting_weight)}) [${row.name}]`,
+            };
+        });
+        const field = d.get_field("eligibility_name");
+        field.df.options = options;
+        field.refresh();
+        if (options.length === 1) {
+            d.set_value("eligibility_name", options[0].value);
+        }
+    };
+
+    d.show();
+    load_voters("");
+
+    const search_input = d.fields_dict.search_query && d.fields_dict.search_query.$input;
+    if (search_input) {
+        search_input.on("input", () => {
+            clearTimeout(search_timer);
+            search_timer = setTimeout(() => {
+                load_voters(d.get_value("search_query"));
+            }, 250);
+        });
     }
 }

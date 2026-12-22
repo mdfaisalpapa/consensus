@@ -84,6 +84,34 @@ def list_amendments(poll_name):
     return list_eligibility_amendments(poll_name)
 
 
+@frappe.whitelist(methods=["GET", "POST"])
+def search_amendable_voters(poll_name, query=""):
+    require_eligibility_officer()
+    q = (query or "").strip()
+    params = {"poll": poll_name}
+    where_search = ""
+    if q:
+        params["like_q"] = f"%{q}%"
+        where_search = "AND (e.context_ref LIKE %(like_q)s OR e.voter_user LIKE %(like_q)s OR e.name LIKE %(like_q)s)"
+    return frappe.db.sql(
+        f"""
+        SELECT e.name, e.context_ref, e.voter_user, e.voting_weight, e.voter_category
+        FROM `tabConsensus Eligibility` e
+        WHERE e.poll = %(poll)s
+          AND e.status = 'Eligible'
+          AND NOT EXISTS (
+              SELECT 1 FROM `tabConsensus Participation` p
+              WHERE p.poll = e.poll AND p.eligibility = e.name
+          )
+          {where_search}
+        ORDER BY e.context_ref ASC, e.voter_user ASC
+        LIMIT 30
+        """,
+        params,
+        as_dict=True,
+    )
+
+
 @frappe.whitelist(methods=["POST"])
 def open(poll_name):
     require_poll_administrator()
