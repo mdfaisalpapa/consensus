@@ -112,6 +112,112 @@ def search_amendable_voters(poll_name, query=""):
     )
 
 
+@frappe.whitelist(methods=["GET", "POST"])
+def get_casted_voters(poll_name, query="", limit=200):
+    require_eligibility_officer()
+    poll = frappe.db.get_value(
+        "Consensus Poll",
+        poll_name,
+        ["name", "status", "eligible_voter_count"],
+        as_dict=True,
+    )
+    if not poll:
+        frappe.throw("Poll not found.", frappe.DoesNotExistError)
+
+    q = (query or "").strip()
+    row_limit = min(max(int(limit or 200), 1), 1500)
+    params = {"poll": poll_name}
+    where_search = ""
+    if q:
+        params["like_q"] = f"%{q}%"
+        where_search = (
+            "AND (e.context_ref LIKE %(like_q)s OR p.voter_user LIKE %(like_q)s "
+            "OR e.voter_category LIKE %(like_q)s OR p.authorization_method LIKE %(like_q)s)"
+        )
+
+    rows = frappe.db.sql(
+        f"""
+        SELECT
+            p.name AS participation_name,
+            e.name AS eligibility_name,
+            e.context_ref,
+            p.voter_user,
+            e.voter_category,
+            e.voting_weight,
+            p.participated_on,
+            p.authorization_method,
+            p.change_count,
+            p.last_changed_on
+        FROM `tabConsensus Participation` p
+        LEFT JOIN `tabConsensus Eligibility` e ON e.name = p.eligibility
+        WHERE p.poll = %(poll)s
+          {where_search}
+        ORDER BY p.participated_on DESC, e.context_ref ASC
+        LIMIT {row_limit}
+        """,
+        params,
+        as_dict=True,
+    )
+    total_cast = frappe.db.count("Consensus Participation", {"poll": poll_name})
+    matched_count = (
+        total_cast
+        if not q
+        else frappe.db.sql(
+            f"""
+            SELECT COUNT(*)
+            FROM `tabConsensus Participation` p
+            LEFT JOIN `tabConsensus Eligibility` e ON e.name = p.eligibility
+            WHERE p.poll = %(poll)s
+              {where_search}
+            """,
+            params,
+        )[0][0]
+    )
+    return {
+        "poll": poll.name,
+        "status": poll.status,
+        "total_cast": int(total_cast or 0),
+        "matched_count": int(matched_count or 0),
+        "eligible_voter_count": int(poll.eligible_voter_count or 0),
+        "voters": rows,
+    }
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def download_casted_voters_csv(poll_name):
+    import csv
+    import io
+
+    data = get_casted_voters(poll_name=poll_name, query="", limit=1500)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "S.No",
+        "Flat / Context Ref",
+        "Voter User (Email)",
+        "Category",
+        "Voting Weight",
+        "Participated On",
+        "Authorization Method",
+        "Vote Changes",
+    ])
+    for idx, row in enumerate(data["voters"], start=1):
+        writer.writerow([
+            idx,
+            row.get("context_ref") or "",
+            row.get("voter_user") or "",
+            row.get("voter_category") or "",
+            f"{float(row.get('voting_weight') or 0):.3f}",
+            str(row.get("participated_on") or ""),
+            row.get("authorization_method") or "",
+            int(row.get("change_count") or 0),
+        ])
+
+    frappe.response["filename"] = f"{poll_name}_casted_voters.csv"
+    frappe.response["filecontent"] = buf.getvalue()
+    frappe.response["type"] = "download"
+
+
 @frappe.whitelist(methods=["POST"])
 def open(poll_name):
     require_poll_administrator()

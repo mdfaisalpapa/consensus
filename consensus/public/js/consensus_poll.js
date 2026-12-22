@@ -220,6 +220,9 @@ function render_participation_stats(frm) {
             </div>
             <div>
                 <strong>${cast_count}</strong> Votes Cast of <strong>${eligible_count}</strong> Eligible Voters
+                ${["Open", "Closed"].includes(frm.doc.status)
+                    ? `<a href="#" class="consensus-view-casted-voters ml-2 small font-weight-bold">${__("View List")}</a>`
+                    : ""}
             </div>
             <div class="text-muted small">
                 Poll Status: <strong class="text-uppercase">${frm.doc.status}</strong>
@@ -227,6 +230,15 @@ function render_participation_stats(frm) {
         </div>`,
         indicator_color
     );
+
+    const $headline_host =
+        frm.layout && frm.layout.message ? $(frm.layout.message) : $(frm.wrapper);
+    $headline_host
+        .off("click.consensus_casted_voters", ".consensus-view-casted-voters")
+        .on("click.consensus_casted_voters", ".consensus-view-casted-voters", (e) => {
+            e.preventDefault();
+            open_casted_voters_dialog(frm);
+        });
 }
 
 function render_poll_results_dashboard(frm) {
@@ -348,6 +360,13 @@ function setup_electorate_and_register_buttons(frm) {
         frm.add_custom_button(__("📝 Electorate Amendments ({0})", [count]), () => {
             frappe.route_options = { poll: frm.doc.name };
             frappe.set_route("List", "Consensus Eligibility Amendment", "List");
+        }, __("Electorate & Audit"));
+    }
+
+    if (frm.doc.snapshot_state === "Complete" && ["Open", "Closed"].includes(frm.doc.status)) {
+        const cast_count = parseInt(frm.doc.ballots_cast_count || (frm.doc.__onload && frm.doc.__onload.ballots_cast_count) || 0);
+        frm.add_custom_button(__("✅ Casted Voters ({0})", [cast_count]), () => {
+            open_casted_voters_dialog(frm);
         }, __("Electorate & Audit"));
     }
 
@@ -572,6 +591,116 @@ function open_amend_update_voter_dialog(frm) {
             clearTimeout(search_timer);
             search_timer = setTimeout(() => {
                 load_voters(d.get_value("search_query"));
+            }, 250);
+        });
+    }
+}
+
+function open_casted_voters_dialog(frm) {
+    let search_timer = null;
+    const esc = (val) => frappe.utils.escape_html(String(val == null ? "" : val));
+
+    const d = new frappe.ui.Dialog({
+        title: __("Voters Who Have Cast Votes — {0}", [frm.doc.name]),
+        size: "large",
+        fields: [
+            {
+                fieldname: "search_query",
+                fieldtype: "Data",
+                label: __("Search Casted Voters (Flat No / Email / Auth Method)"),
+                description: __("Lists participation records only; ballot choices remain protected."),
+            },
+            {
+                fieldname: "voters_html",
+                fieldtype: "HTML",
+            },
+        ],
+        primary_action_label: __("📥 Download CSV"),
+        primary_action() {
+            window.open(
+                `/api/method/consensus.api.voting.download_casted_voters_csv?poll_name=${encodeURIComponent(frm.doc.name)}`,
+                "_blank"
+            );
+        },
+        secondary_action_label: __("Refresh"),
+        secondary_action() {
+            load_casted(d.get_value("search_query"));
+        },
+    });
+
+    const render_table = (payload) => {
+        const rows = payload.voters || [];
+        const total_cast = cint(payload.total_cast);
+        const matched = cint(payload.matched_count);
+        const eligible = cint(payload.eligible_voter_count);
+        const pct = eligible > 0 ? ((total_cast / eligible) * 100).toFixed(1) : "0.0";
+
+        let html = `
+            <div class="d-flex justify-content-between align-items-center mb-2 small text-muted">
+                <span>Showing <strong>${rows.length}</strong> of <strong>${matched}</strong> matching voters (Total Cast: <strong>${total_cast}</strong> / ${eligible} — <strong>${pct}%</strong>)</span>
+                <span>Sorted by latest vote first</span>
+            </div>
+        `;
+
+        if (!rows.length) {
+            html += `<div class="text-center text-muted py-4 border rounded">${__("No casted votes found.")}</div>`;
+        } else {
+            html += `
+                <div class="table-responsive border rounded" style="max-height: 420px; overflow-y: auto;">
+                    <table class="table table-sm table-hover mb-0" style="font-size: 12.5px;">
+                        <thead class="thead-light" style="position: sticky; top: 0; z-index: 1;">
+                            <tr>
+                                <th style="width: 45px;">#</th>
+                                <th>Flat / Context</th>
+                                <th>Voter Email</th>
+                                <th class="text-right">Weight</th>
+                                <th>Cast Time</th>
+                                <th>Method</th>
+                                <th class="text-center">Changes</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+            `;
+            rows.forEach((r, idx) => {
+                const cast_ts = r.participated_on ? frappe.datetime.str_to_user(r.participated_on) : "-";
+                const changes = cint(r.change_count);
+                html += `
+                    <tr>
+                        <td class="text-muted">${idx + 1}</td>
+                        <td><strong>${esc(r.context_ref || "-")}</strong></td>
+                        <td>${esc(r.voter_user)}</td>
+                        <td class="text-right">${flt(r.voting_weight).toFixed(3)}</td>
+                        <td class="text-nowrap">${esc(cast_ts)}</td>
+                        <td><span class="badge badge-light border">${esc(r.authorization_method || "-")}</span></td>
+                        <td class="text-center">${changes > 0 ? changes : "-"}</td>
+                    </tr>
+                `;
+            });
+            html += `</tbody></table></div>`;
+        }
+        d.fields_dict.voters_html.$wrapper.html(html);
+    };
+
+    const load_casted = async (q) => {
+        d.fields_dict.voters_html.$wrapper.html(`<div class="text-muted py-3 text-center">${__("Loading casted voters...")}</div>`);
+        const r = await frappe.call({
+            method: "consensus.api.voting.get_casted_voters",
+            args: { poll_name: frm.doc.name, query: q || "" },
+        });
+        if (r.message) {
+            render_table(r.message);
+        }
+    };
+
+    d.show();
+    load_casted("");
+
+    const search_input = d.fields_dict.search_query && d.fields_dict.search_query.$input;
+    if (search_input) {
+        search_input.on("input", () => {
+            clearTimeout(search_timer);
+            search_timer = setTimeout(() => {
+                load_casted(d.get_value("search_query"));
             }, 250);
         });
     }
