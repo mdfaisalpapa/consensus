@@ -1,0 +1,6 @@
+{
+  "output_budget": {
+    "per_action_chars": 6000,
+    "per_batch_chars": 20000
+  }
+}

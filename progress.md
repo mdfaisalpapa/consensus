@@ -1,27 +1,25 @@
 # Progress (consensus)
-_Updated: 2026-12-21T00:51:16Z · gemini.google.com/app/4e67c0e20c161f1e_
+_Updated: 2026-12-22T15:06:57Z · autosave:gemini.google.com/app/8fbf56a70f48bac9_
 
-Continue in a fresh browser architect chat using this handover state.
+Auto-checkpoint (Arch 15/35)
 
-Handoff reason: portable_save (Prior architect turns: 53/55)
+Recent architect context:
+count and total_weight per option.
 
-RULE: Do NOT re-run tests, benchmarks, or file/line inspections that are already completed and verified below unless a subsequent code edit modifies them. Advance directly to the next uninspected item.
+consensus/public/js/consensus_poll.js: Updated render_participation_stats(frm) to render a .consensus-running-tally chip container beside the View List link only when status === "Open" && ballot_privacy === "Open Ballot (Roll-Call)", fetching consensus.api.voting.get_running_option_tally and escaping labels with frappe.utils.escape_html. Secret Ballot and non-Open polls do not request or display the running tally.
 
-Outgoing Neon handover summary:
-1) Done
+consensus/tests/test_core_primitives.py: Extended test_casted_voters_view_list_open_ballot_only_while_open to assert running option counts on open roll-call polls, frappe.PermissionError on open secret ballots, and frappe.ValidationError after closing.
 
-Posted ACC-JV-2026-03610 (2026-10-14, ₹2,000.00): DR Groceries - FH / CR Gyftr Vouchers - FH for Blinkit E-Gift Card x2 (HSB326883990-1791937530).
+Verification
 
-Posted ACC-JV-2026-03611 (2026-11-04, ₹2,250.00): DR eating out - FH / CR Gyftr Vouchers - FH for Swiggy E-Gift Card x2 (HSB328955210-1793781030).
+bench --site kvc3.local run-tests --module consensus.tests.test_core_primitives --test test_casted_voters_view_list_open_ballot_only_while_open: OK (1 test passed in 0.685s).
 
-Posted ACC-JV-2026-03612 (2026-10-22, ₹1,000.00): DR clothes - FH / CR Gyftr Vouchers - FH for EasyBuy E-Gift Card x1 (HSB327691427-1792653796, Ref 1213760041876061 / PIN 155365).
+bench build --app consensus: OK (assets linked and esbuild completed).
 
-Closed the 2026-09-08–25 ₹5,000.00 variance with no new JV against the already-booked 2026-12-21 redemption (ACC-JV-2026-03552).
+Follow-up
 
-2) Verified
+Would you like to commit and push these changes (or inspect git diff --stat first), or check whether any other view (such as /consensus-vote or the poll results dashboard) should also stay hidden for open secret ballots?
 
-Gyftr Vouchers - FH in family.local stands at −₹5,000.00 (< 2026-04-01 opening +₹2,250.00, FY 2026–27 net −₹7,250.00).
+commit and push to github
 
-Apr–Nov 2026 convenience fees and discounts are already cleared (ACC-JV-2026-03602 ₹2,582.76; ACC-JV-2026-03603 ₹28.00, including the ₹13.00 Dec 2 AU Bank fee).
-
-2026-10-14 Amazon Fre
+Staging the m
