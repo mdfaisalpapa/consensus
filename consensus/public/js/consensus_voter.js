@@ -287,24 +287,42 @@
         } else if (isVoted) {
             detailParticipationBadge = `<span class="badge badge-success px-3 py-2 font-weight-bold" style="font-size: 14px;">✅ Participation Recorded</span>`;
         } else if (poll.status === "Open") {
-            detailParticipationBadge = `<span class="badge badge-primary px-3 py-2 font-weight-bold" style="font-size: 14px;">🗳️ Ready to Vote</span>`;
+            detailParticipationBadge = `<span class="badge badge-ready-to-vote px-3 py-2 font-weight-bold" style="font-size: 13px;">🗳️ Ready to Vote</span>`;
         } else if (poll.status === "Closed") {
             detailParticipationBadge = `<span class="badge badge-warning text-dark px-3 py-2 font-weight-bold" style="font-size: 14px;">⏳ Did Not Vote</span>`;
         } else {
             detailParticipationBadge = `<span class="badge badge-secondary px-3 py-2 font-weight-bold" style="font-size: 14px;">${poll.status}</span>`;
         }
 
+        const isOpenBallot = poll.ballot_privacy === "Open Ballot (Roll-Call)";
+        const canChangeVote = Boolean(poll.status === "Open" && isVoted && isOpenBallot && poll.allow_vote_change);
+        const showVoteForm = Boolean(elig && poll.status === "Open" && (!isVoted || (canChangeVote && state.changingVote)));
+
+        const turnoutBannerHtml = `
+            <div class="alert alert-light border small d-flex justify-content-between align-items-center flex-wrap ${showVoteForm ? "mb-4" : "mb-0"}">
+                <div>
+                    <strong>🗳️ Turnout:</strong>
+                    <span class="badge badge-info ml-1 font-weight-bold">${poll.turnout_percentage}%</span>
+                </div>
+                <div>
+                    <strong>${poll.ballots_cast_count}</strong> Votes Cast of <strong>${poll.eligible_voter_count}</strong> Total Eligible Voters
+                </div>
+            </div>
+        `;
+
         let html = `
             <!-- Poll Header Card -->
-            <div class="card shadow-sm border mb-4">
-                <div class="card-body">
-                    <div class="d-flex justify-content-between align-items-start flex-wrap mb-2">
-                        <div>
-                            <span class="badge ${statusBadgeClass} text-uppercase px-2 py-1 mb-2">${poll.status}</span>
-                            <span class="badge ${poll.ballot_privacy === "Open Ballot (Roll-Call)" ? "badge-info" : "badge-dark"} px-2 py-1 mb-2 ml-1">${poll.ballot_privacy || "Secret Ballot"}</span>
-                            <h2 class="h4 font-weight-bold text-primary mb-1">${poll.title}</h2>
+            <div class="card shadow-sm border mb-3">
+                <div class="card-body py-3">
+                    <div class="poll-header-top">
+                        <div class="poll-header-main">
+                            <div class="mb-1">
+                                <span class="badge ${statusBadgeClass} text-uppercase px-2 py-1">${poll.status}</span>
+                                <span class="badge ${isOpenBallot ? "badge-info" : "badge-dark"} px-2 py-1 ml-1">${poll.ballot_privacy || "Secret Ballot"}</span>
+                            </div>
+                            <h2 class="h4 font-weight-bold text-primary poll-header-title">${poll.title}</h2>
                         </div>
-                        <div class="text-right">
+                        <div class="flex-shrink-0">
                             ${detailParticipationBadge}
                         </div>
                     </div>
@@ -312,7 +330,7 @@
                     ${poll.description ? `<div class="text-muted small mb-3 border-left pl-3 py-1 bg-light">${poll.description}</div>` : ""}
 
                     <!-- Allocation Info Row -->
-                    <div class="row bg-light rounded p-2 mx-0 mb-3 border small">
+                    <div class="row bg-light rounded p-2 mx-0 ${showVoteForm ? "mb-0" : "mb-3"} border small">
                         <div class="col-sm-4 mb-1 mb-sm-0">
                             <strong>🏠 Allocated Unit:</strong> ${elig ? (elig.context_ref || "General") : "N/A (Auditor View)"}
                         </div>
@@ -324,16 +342,18 @@
                         </div>
                     </div>
 
-                    <!-- Turnout Banner -->
-                    <div class="alert alert-light border small d-flex justify-content-between align-items-center mb-0">
-                        <div>
-                            <strong>🗳️ Turnout:</strong>
-                            <span class="badge badge-info ml-1 font-weight-bold">${poll.turnout_percentage}%</span>
+                    ${showVoteForm ? `
+                        <div class="jump-to-vote-bar">
+                            <div class="small font-weight-bold text-dark">
+                                ${state.changingVote
+                                    ? "✏️ You are updating your vote selection below."
+                                    : "🗳️ Ready to cast your vote? Select your option in the ballot section below."}
+                            </div>
+                            <button type="button" id="btn-jump-to-vote" class="btn btn-sm btn-jump-to-vote">
+                                ${state.changingVote ? "Go to Vote Options ↓" : "Cast Your Vote ↓"}
+                            </button>
                         </div>
-                        <div>
-                            <strong>${poll.ballots_cast_count}</strong> Votes Cast of <strong>${poll.eligible_voter_count}</strong> Total Eligible Voters
-                        </div>
-                    </div>
+                    ` : turnoutBannerHtml}
                 </div>
             </div>
         `;
@@ -354,31 +374,37 @@
         }
 
         // Voting Options Card (if Open and not yet voted, OR changing vote in Open Ballot mode)
-        const isOpenBallot = poll.ballot_privacy === "Open Ballot (Roll-Call)";
-        const canChangeVote = Boolean(poll.status === "Open" && isVoted && isOpenBallot && poll.allow_vote_change);
-        const showVoteForm = poll.status === "Open" && (!isVoted || (canChangeVote && state.changingVote));
         if (showVoteForm) {
             html += `
-                <div class="card shadow-sm border mb-4" id="voting-action-box">
-                    <div class="card-header bg-white font-weight-bold d-flex justify-content-between align-items-center">
-                        <h5 class="mb-0">${state.changingVote ? "Update Your Vote Selection" : "Select an Option & Cast Ballot"}</h5>
-                        ${state.changingVote ? `<button type="button" id="btn-cancel-change-vote" class="btn btn-outline-secondary btn-sm">Cancel</button>` : ""}
+                <div class="card voting-action-card mb-4" id="voting-action-box">
+                    <div class="voting-action-header d-flex justify-content-between align-items-start flex-wrap">
+                        <div>
+                            <span class="voting-action-kicker">${state.changingVote ? "Updating Vote" : "Action Required • Cast Your Vote"}</span>
+                            <h4 class="mb-0 font-weight-bold">${state.changingVote ? "Update Your Vote Selection" : "Select an Option & Cast Ballot"}</h4>
+                        </div>
+                        ${state.changingVote ? `<button type="button" id="btn-cancel-change-vote" class="btn btn-cancel-vote btn-sm mt-2 mt-sm-0">Cancel</button>` : ""}
                     </div>
-                    <div class="card-body">
-                        ${state.changingVote ? `<div class="alert alert-warning small mb-3">Updating your vote supersedes your previous selection and invalidates any previously downloaded PDF receipt. Please download the new receipt after confirming.</div>` : ""}
-                        <div id="option-cards-container" class="mb-3">
-                            ${poll.options.map((opt) => `
-                                <div class="option-select-card" data-key="${opt.option_key}">
+                    <div class="voting-action-body">
+                        ${state.changingVote ? `<div class="alert alert-warning small mb-3"><strong>Note:</strong> Updating your vote supersedes your previous selection and invalidates any previously downloaded PDF receipt. Please download the new receipt after confirming.</div>` : ""}
+                        <div class="voting-step-prompt">
+                            ${state.changingVote ? "Step 1: Choose your new option below:" : "Step 1: Choose one option below:"}
+                        </div>
+                        <div id="option-cards-container" class="mb-3" role="radiogroup" aria-label="Voting options">
+                            ${poll.options.map((opt) => {
+                                const isCurrent = Boolean(state.changingVote && state.currentOptionKey === opt.option_key);
+                                return `
+                                <div class="option-select-card ${isCurrent ? "is-disabled" : ""}" data-key="${opt.option_key}" ${isCurrent ? 'aria-disabled="true"' : ""}>
                                     <div class="d-flex align-items-center">
-                                        <input type="radio" name="poll_option" id="opt_${opt.option_key}" value="${opt.option_key}" class="mr-2" ${state.changingVote && state.currentOptionKey === opt.option_key ? "disabled" : ""}>
-                                        <label for="opt_${opt.option_key}" class="mb-0 font-weight-bold flex-grow-1" style="cursor: pointer;">
-                                            ${opt.frozen_label || opt.option_label}
-                                            ${state.changingVote && state.currentOptionKey === opt.option_key ? `<span class="badge badge-secondary ml-2">Current Selection</span>` : ""}
+                                        <input type="radio" name="poll_option" id="opt_${opt.option_key}" value="${opt.option_key}" ${isCurrent ? "disabled" : ""}>
+                                        <label for="opt_${opt.option_key}" class="mb-0 font-weight-bold flex-grow-1 option-select-label" style="cursor: ${isCurrent ? "not-allowed" : "pointer"};">
+                                            <span>${opt.frozen_label || opt.option_label}</span>
+                                            ${isCurrent ? `<span class="badge badge-secondary">Current Selection</span>` : ""}
                                         </label>
                                     </div>
                                     ${opt.description ? `<div class="small text-muted ml-4 mt-1">${opt.description}</div>` : ""}
                                 </div>
-                            `).join("")}
+                                `;
+                            }).join("")}
                         </div>
 
                         ${poll.require_otp ? `
@@ -434,11 +460,14 @@
                             </div>
                         ` : ""}
 
-                        <button type="button" id="btn-submit-vote" class="btn btn-primary btn-block font-weight-bold" ${poll.require_otp ? "disabled" : ""}>
-                            ${state.changingVote ? "Review and Update Vote" : (isOpenBallot ? "Review and Cast Roll-Call Vote" : "Review and Cast Anonymous Vote")}
+                        <div id="voting-inline-message" class="alert alert-warning small mb-3" hidden></div>
+
+                        <button type="button" id="btn-submit-vote" class="btn btn-cast-vote btn-lg btn-block" ${poll.require_otp ? "disabled" : ""}>
+                            ${state.changingVote ? "Review and Update Vote →" : (isOpenBallot ? "Review and Cast Roll-Call Vote →" : "Review and Cast Anonymous Vote →")}
                         </button>
                     </div>
                 </div>
+                ${turnoutBannerHtml}
             `;
         }
 
@@ -604,18 +633,44 @@
         }
     }
 
+    function scrollToVotingBox() {
+        const box = $("voting-action-box");
+        if (!box) return;
+        box.scrollIntoView({ behavior: "smooth", block: "center" });
+        box.classList.remove("voting-highlight");
+        void box.offsetWidth;
+        box.classList.add("voting-highlight");
+    }
+
+    function showVotingInlineMessage(text) {
+        const inline = $("voting-inline-message");
+        if (inline) {
+            inline.textContent = text;
+            inline.hidden = false;
+        }
+        message(text, false);
+    }
+
+    function clearVotingInlineMessage() {
+        const inline = $("voting-inline-message");
+        if (inline) inline.hidden = true;
+    }
+
     function attachDetailHandlers(poll, isVoted) {
+        // Quick jump button in poll header
+        $("btn-jump-to-vote")?.addEventListener("click", scrollToVotingBox);
+
         // Option selection
         const optionCards = document.querySelectorAll(".option-select-card");
         optionCards.forEach((card) => {
             card.addEventListener("click", () => {
+                const radio = card.querySelector("input[type=radio]");
+                if (!radio || radio.disabled) return;
                 optionCards.forEach((c) => c.classList.remove("selected"));
                 card.classList.add("selected");
-                const radio = card.querySelector("input[type=radio]");
-                if (radio) {
-                    radio.checked = true;
-                    state.selectedOption = radio.value;
-                }
+                radio.checked = true;
+                state.selectedOption = radio.value;
+                clearVotingInlineMessage();
             });
         });
 
@@ -684,6 +739,7 @@
             state.selectedOption = null;
             state.verifiedOtp = false;
             renderPollDetail();
+            setTimeout(scrollToVotingBox, 50);
         });
         $("btn-cancel-change-vote")?.addEventListener("click", () => {
             state.changingVote = false;
@@ -697,13 +753,14 @@
         if (submitBtn) {
             submitBtn.addEventListener("click", async () => {
                 if (!state.selectedOption) {
-                    message("Please select an option before casting your ballot.");
+                    showVotingInlineMessage("Please select an option above before casting your ballot.");
                     return;
                 }
                 if (poll.require_otp && !state.verifiedOtp) {
-                    message("Please verify your identity using the verification code first.");
+                    showVotingInlineMessage("Please verify your identity using the verification code first.");
                     return;
                 }
+                clearVotingInlineMessage();
 
                 const isOpenBallot = poll.ballot_privacy === "Open Ballot (Roll-Call)";
                 const isChange = Boolean(state.changingVote && isOpenBallot && poll.allow_vote_change);
@@ -775,8 +832,8 @@
                     renderPollDetail();
                 } catch (e) {
                     submitBtn.disabled = false;
-                    submitBtn.textContent = isChange ? "Review and Update Vote" : (isOpenBallot ? "Review and Cast Roll-Call Vote" : "Review and Cast Anonymous Vote");
-                    message(e.message);
+                    submitBtn.textContent = isChange ? "Review and Update Vote →" : (isOpenBallot ? "Review and Cast Roll-Call Vote →" : "Review and Cast Anonymous Vote →");
+                    showVotingInlineMessage(e.message);
                 }
             });
         }
