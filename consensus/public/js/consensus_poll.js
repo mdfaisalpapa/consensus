@@ -20,6 +20,17 @@ frappe.ui.form.on("Consensus Poll", {
             frappe.set_route("List", "Consensus Poll Option", "List");
         });
 
+        if (is_admin && frm.doc.enable_signed_confirmation) {
+            frm.add_custom_button(__("View Signed Confirmations"), () => {
+                frappe.route_options = { poll: frm.doc.name };
+                frappe.set_route("List", "Consensus Signed Confirmation", "List");
+            }, __("Signed Confirmations"));
+
+            frm.add_custom_button(__("Download All Signatures (ZIP)"), () => {
+                window.open(`/api/method/consensus.api.voting.download_all_signatures_zip?poll_name=${encodeURIComponent(frm.doc.name)}`, "_blank");
+            }, __("Signed Confirmations"));
+        }
+
         if (frm.doc.status === "Draft" && ["Not Started", "Failed"].includes(frm.doc.snapshot_state)) {
             frm.add_custom_button(__("Build Eligibility Snapshot"), async () => {
                 const response = await frappe.call({

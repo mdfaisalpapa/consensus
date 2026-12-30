@@ -38,6 +38,8 @@ class ConsensusPoll(Document):
             frappe.throw("Vote change is only allowed for Open Ballot (Roll-Call) polls, not Secret Ballot polls.")
         if getattr(self, "allow_eligibility_amendments", 0) and self.ballot_privacy != "Open Ballot (Roll-Call)":
             frappe.throw("Eligibility amendments are only allowed for Open Ballot (Roll-Call) polls, not Secret Ballot polls.")
+        if getattr(self, "enable_signed_confirmation", 0) and self.ballot_privacy != "Open Ballot (Roll-Call)":
+            frappe.throw("Signed approval confirmation is only allowed for Open Ballot (Roll-Call) polls, not Secret Ballot polls.")
         if self.poll_type and not frappe.db.get_value("Consensus Poll Type", self.poll_type, "enabled"):
             frappe.throw("Select an enabled Consensus Poll Type.")
         if self.require_otp and not frappe.get_single("Voting Integration Settings").otp_enabled:
@@ -67,6 +69,8 @@ class ConsensusPoll(Document):
                 "kiosk_auto_reset_seconds", "result_visibility", "publish_anonymous_register")
             def frozen_value(document, field):
                 value = document.get(field)
+                if field in ("starts_at", "ends_at") and value:
+                    return frappe.utils.get_datetime(value).replace(microsecond=0)
                 if field == "scope_selections":
                     return tuple(
                         tuple(row.get(key) for key in (

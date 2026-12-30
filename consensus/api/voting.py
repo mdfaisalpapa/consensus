@@ -417,6 +417,10 @@ def get_poll_options(poll_name):
         "allow_eligibility_amendments": bool(
             poll.ballot_privacy == "Open Ballot (Roll-Call)" and getattr(poll, "allow_eligibility_amendments", 0)
         ),
+        "enable_signed_confirmation": bool(
+            poll.ballot_privacy == "Open Ballot (Roll-Call)" and getattr(poll, "enable_signed_confirmation", 0)
+        ),
+        "approval_declaration_text": getattr(poll, "approval_declaration_text", None) or "",
         "snapshot_amendment_count": int(getattr(poll, "snapshot_amendment_count", 0) or 0),
         "starts_at": poll.starts_at,
         "ends_at": poll.ends_at,
@@ -588,3 +592,49 @@ def get_register_canonical_text(poll_name):
         "canonical_text": canonical,
         "register_hash": poll.register_hash,
     }
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def get_signed_confirmation_status(poll_name, eligibility_name=None):
+    from consensus.services.signed_confirmation import get_confirmation_status
+    return get_confirmation_status(poll_name, eligibility_name=eligibility_name)
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def download_blank_approval_pdf(poll_name, eligibility_name=None):
+    from consensus.services.signed_confirmation import download_blank_pdf
+    return download_blank_pdf(poll_name, eligibility_name=eligibility_name)
+
+
+@frappe.whitelist(methods=["POST"])
+def submit_signature_confirmation(poll_name, method, consent_accepted=1, signature_data=None, eligibility_name=None):
+    from consensus.services.signed_confirmation import submit_online_signature
+    return submit_online_signature(
+        poll_name,
+        method=method,
+        consent_accepted=consent_accepted,
+        signature_data=signature_data,
+        eligibility_name=eligibility_name,
+    )
+
+
+@frappe.whitelist(methods=["POST"])
+def upload_signed_approval_pdf(poll_name, eligibility_name=None, consent_accepted=1):
+    from consensus.services.signed_confirmation import upload_signed_pdf
+    return upload_signed_pdf(
+        poll_name,
+        eligibility_name=eligibility_name,
+        consent_accepted=consent_accepted,
+    )
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def download_signed_approval_pdf(poll_name, eligibility_name=None, kind="generated"):
+    from consensus.services.signed_confirmation import download_my_confirmation_pdf
+    return download_my_confirmation_pdf(poll_name, eligibility_name=eligibility_name, kind=kind)
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def download_all_signatures_zip(poll_name):
+    from consensus.services.signed_confirmation import export_signatures_zip
+    return export_signatures_zip(poll_name)

@@ -1,0 +1,218 @@
+{
+  "actions": [],
+  "allow_rename": 0,
+  "autoname": "format:CNS-CNF-{YYYY}-{#####}",
+  "creation": "2026-12-30 19:30:00.000000",
+  "doctype": "DocType",
+  "engine": "InnoDB",
+  "field_order": [
+    "poll",
+    "eligibility",
+    "context_ref",
+    "column_break_id",
+    "voter_user",
+    "voter_name",
+    "status",
+    "section_submission",
+    "submission_method",
+    "consent_accepted",
+    "consent_accepted_on",
+    "column_break_sub",
+    "submitted_by",
+    "submitted_on",
+    "consent_text",
+    "section_files",
+    "signature_image",
+    "generated_approval_pdf",
+    "uploaded_signed_pdf",
+    "section_review",
+    "verified_by",
+    "verified_on",
+    "remarks"
+  ],
+  "fields": [
+    {
+      "fieldname": "poll",
+      "fieldtype": "Link",
+      "in_list_view": 1,
+      "in_standard_filter": 1,
+      "label": "Poll",
+      "options": "Consensus Poll",
+      "reqd": 1
+    },
+    {
+      "fieldname": "eligibility",
+      "fieldtype": "Link",
+      "label": "Eligibility",
+      "options": "Consensus Eligibility",
+      "reqd": 1
+    },
+    {
+      "fieldname": "context_ref",
+      "fieldtype": "Data",
+      "in_list_view": 1,
+      "label": "Flat / Context Ref",
+      "read_only": 1
+    },
+    {
+      "fieldname": "column_break_id",
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "voter_user",
+      "fieldtype": "Link",
+      "label": "Voter User",
+      "options": "User",
+      "read_only": 1
+    },
+    {
+      "fieldname": "voter_name",
+      "fieldtype": "Data",
+      "in_list_view": 1,
+      "label": "Voter Name",
+      "read_only": 1
+    },
+    {
+      "default": "Submitted",
+      "fieldname": "status",
+      "fieldtype": "Select",
+      "in_list_view": 1,
+      "in_standard_filter": 1,
+      "label": "Status",
+      "options": "Submitted\nVerified\nRejected"
+    },
+    {
+      "fieldname": "section_submission",
+      "fieldtype": "Section Break",
+      "label": "Submission & Consent"
+    },
+    {
+      "fieldname": "submission_method",
+      "fieldtype": "Select",
+      "in_list_view": 1,
+      "in_standard_filter": 1,
+      "label": "Submission Method",
+      "options": "Canvas Draw\nImage Upload\nSigned PDF Upload",
+      "reqd": 1
+    },
+    {
+      "default": "0",
+      "fieldname": "consent_accepted",
+      "fieldtype": "Check",
+      "label": "Declaration Accepted"
+    },
+    {
+      "fieldname": "consent_accepted_on",
+      "fieldtype": "Datetime",
+      "label": "Consent Accepted On",
+      "read_only": 1
+    },
+    {
+      "fieldname": "column_break_sub",
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "submitted_by",
+      "fieldtype": "Link",
+      "label": "Submitted By",
+      "options": "User",
+      "read_only": 1
+    },
+    {
+      "fieldname": "submitted_on",
+      "fieldtype": "Datetime",
+      "label": "Submitted On",
+      "read_only": 1
+    },
+    {
+      "fieldname": "consent_text",
+      "fieldtype": "Small Text",
+      "label": "Declaration Text Snapshot",
+      "read_only": 1
+    },
+    {
+      "fieldname": "section_files",
+      "fieldtype": "Section Break",
+      "label": "Signature & Documents"
+    },
+    {
+      "description": "Clean cropped PNG of the owner's signature for reuse on official forms.",
+      "fieldname": "signature_image",
+      "fieldtype": "Attach Image",
+      "label": "Signature Image (PNG)"
+    },
+    {
+      "description": "Auto-generated PDF confirmation embedding the owner's signature.",
+      "fieldname": "generated_approval_pdf",
+      "fieldtype": "Attach",
+      "label": "Generated Approval PDF"
+    },
+    {
+      "description": "Manually signed and uploaded PDF form from the owner.",
+      "fieldname": "uploaded_signed_pdf",
+      "fieldtype": "Attach",
+      "label": "Uploaded Signed PDF"
+    },
+    {
+      "fieldname": "section_review",
+      "fieldtype": "Section Break",
+      "label": "Verification"
+    },
+    {
+      "fieldname": "verified_by",
+      "fieldtype": "Link",
+      "label": "Verified By",
+      "options": "User",
+      "read_only": 1
+    },
+    {
+      "fieldname": "verified_on",
+      "fieldtype": "Datetime",
+      "label": "Verified On",
+      "read_only": 1
+    },
+    {
+      "fieldname": "remarks",
+      "fieldtype": "Small Text",
+      "label": "Remarks"
+    }
+  ],
+  "index_web_pages_for_search": 0,
+  "links": [],
+  "modified": "2026-12-30 19:30:00.000000",
+  "modified_by": "Administrator",
+  "module": "Consensus",
+  "name": "Consensus Signed Confirmation",
+  "naming_rule": "Expression",
+  "owner": "Administrator",
+  "permissions": [
+    {
+      "create": 1,
+      "delete": 1,
+      "email": 1,
+      "export": 1,
+      "print": 1,
+      "read": 1,
+      "report": 1,
+      "role": "System Manager",
+      "share": 1,
+      "write": 1
+    },
+    {
+      "create": 1,
+      "delete": 0,
+      "email": 1,
+      "export": 1,
+      "print": 1,
+      "read": 1,
+      "report": 1,
+      "role": "Consensus Administrator",
+      "share": 0,
+      "write": 1
+    }
+  ],
+  "sort_field": "modified",
+  "sort_order": "DESC",
+  "states": [],
+  "track_changes": 1
+}

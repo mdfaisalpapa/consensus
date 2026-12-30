@@ -80,6 +80,21 @@
       "read_only": 1
     },
     {
+      "fieldname": "enable_signed_confirmation",
+      "fieldtype": "Check",
+      "label": "Enable Signed Approval Confirmation (Open Ballot Only)",
+      "default": "0",
+      "depends_on": "eval:doc.ballot_privacy=='Open Ballot (Roll-Call)'",
+      "description": "Allow voters who have cast their ballot to sign online (canvas/image) or download, sign, and upload a confirmation PDF."
+    },
+    {
+      "fieldname": "approval_declaration_text",
+      "fieldtype": "Small Text",
+      "label": "Approval Declaration Text",
+      "depends_on": "eval:doc.enable_signed_confirmation",
+      "description": "Optional custom declaration printed on the downloadable/generated Approval PDF."
+    },
+    {
       "fieldtype": "Section Break",
       "label": "Voting Window"
     },

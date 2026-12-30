@@ -310,8 +310,23 @@
             </div>
         `;
 
-        let html = `
-            <!-- Poll Header Card -->
+        let html = "";
+        const isApprovalVote = (() => {
+            const text = `${state.currentOptionKey || ""} ${state.currentOptionLabel || ""}`.toLowerCase();
+            if (!text.trim()) return false;
+            if (/reject|against|abstain|oppose/.test(text)) return false;
+            return /approve|in favour|in favor|yes/.test(text);
+        })();
+
+        const showSignedConfirmation = Boolean(
+            isVoted && isOpenBallot && poll.enable_signed_confirmation && isApprovalVote
+        );
+
+        const prioritizeSignedConfirmation = Boolean(
+            showSignedConfirmation && !state.changingVote
+        );
+
+        const pollHeaderCardHtml = `
             <div class="card shadow-sm border mb-3">
                 <div class="card-body py-3">
                     <div class="poll-header-top">
@@ -357,6 +372,10 @@
                 </div>
             </div>
         `;
+
+        if (!prioritizeSignedConfirmation) {
+            html += pollHeaderCardHtml;
+        }
 
         // If viewing without voter allocation
         if (!elig) {
@@ -473,7 +492,7 @@
 
         // Already Voted & Download Receipt Section
         if (isVoted) {
-            html += `
+            const participationCardHtml = `
                 <div class="card shadow-sm border mb-4 border-success">
                     <div class="card-body">
                         <div class="d-flex align-items-center mb-3 justify-content-between flex-wrap">
@@ -497,10 +516,15 @@
 
                         ${state.receiptAvailable ? `
                             <!-- Receipt available in this device session -->
-                            <div class="mb-3">
+                            <div class="mb-3 d-flex flex-wrap" style="gap: 8px;">
                                 <button type="button" id="btn-download-receipt-live" class="btn btn-outline-success font-weight-bold">
                                     📥 Download Cryptographically Signed Receipt (PDF)
                                 </button>
+                                ${showSignedConfirmation ? `
+                                    <button type="button" id="btn-download-blank-approval" class="btn btn-primary font-weight-bold shadow-sm" style="background:#1d4ed8; border-color:#1d4ed8; color:#fff; padding:10px 18px; font-size:14.5px; border-radius:6px;">
+                                        📄 Download Approval Form for Signature (PDF)
+                                    </button>
+                                ` : ""}
                             </div>
                             ${isOpenBallot ? `
                                 <div class="alert alert-info border small mb-0">
@@ -529,6 +553,36 @@
                     </div>
                 </div>
             `;
+
+            const signedConfirmationCardHtml = showSignedConfirmation ? `
+                <div class="card shadow border-primary mb-4" id="signed-confirmation-card" style="border-width: 2px;">
+                    <div class="card-header d-flex justify-content-between align-items-center flex-wrap" style="background:#eff6ff; border-bottom: 1px solid #bfdbfe;">
+                        <h5 class="mb-0 font-weight-bold" style="color:#1e3a8a;">✍️ Signed Approval Confirmation</h5>
+                        <span id="sc-status-badge" class="badge badge-secondary px-2 py-1">Loading…</span>
+                    </div>
+                    <div class="card-body" id="signed-confirmation-body">
+                        <div class="text-muted small">Loading confirmation status…</div>
+                    </div>
+                </div>
+            ` : "";
+
+            if (prioritizeSignedConfirmation) {
+                html += signedConfirmationCardHtml;
+                html += participationCardHtml;
+                html += `
+                    <details class="card shadow-sm border mb-4" id="poll-details-collapsed">
+                        <summary class="card-header bg-light font-weight-bold text-primary" style="cursor:pointer; list-style:none;">
+                            📋 Show Poll Details, Bye-Laws Info &amp; Turnout (${frappe.utils.escape_html(poll.title || "")})
+                        </summary>
+                        <div class="card-body p-2">
+                            ${pollHeaderCardHtml}
+                        </div>
+                    </details>
+                `;
+            } else {
+                html += participationCardHtml;
+                html += signedConfirmationCardHtml;
+            }
         }
 
         // Section: Associated Electorate & Voter Roll (Single unified button taking to publication with back link to poll)
@@ -849,6 +903,273 @@
         if (receiptBtn) {
             receiptBtn.addEventListener("click", () => downloadReceiptPdf(poll.poll, state.key, state.activeEligibility?.name));
         }
+
+        // Signed Approval Confirmation (Option A + Option B)
+        const blankApprovalBtn = $("btn-download-blank-approval");
+        if (blankApprovalBtn) {
+            blankApprovalBtn.addEventListener("click", () => downloadBlankApprovalPdf(poll.poll, state.activeEligibility?.name));
+        }
+        if ($("signed-confirmation-card")) {
+            loadSignedConfirmation(poll.poll, state.activeEligibility?.name);
+        }
+    }
+
+    async function downloadBlankApprovalPdf(pollName, eligName) {
+        try {
+            const url = `/api/method/consensus.api.voting.download_blank_approval_pdf?poll_name=${encodeURIComponent(pollName)}${eligName ? `&eligibility_name=${encodeURIComponent(eligName)}` : ""}`;
+            const response = await fetch(url, { method: "GET" });
+            if (!response.ok) throw new Error("Could not download blank approval form.");
+            const blob = await response.blob();
+            const objUrl = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = objUrl;
+            a.download = `Approval-Form-${pollName}.pdf`;
+            a.click();
+            URL.revokeObjectURL(objUrl);
+        } catch (e) {
+            message(e.message);
+        }
+    }
+
+    function loadSignedConfirmation(pollName, eligName) {
+        const body = $("signed-confirmation-body");
+        const badge = $("sc-status-badge");
+        if (!body) return;
+        frappe.call({
+            method: "consensus.api.voting.get_signed_confirmation_status",
+            type: "GET",
+            args: { poll_name: pollName, eligibility_name: eligName || "" },
+            quiet: true,
+            callback: (r) => {
+                const data = r.message || {};
+                const rec = data.confirmation;
+                const declText = data.declaration_text || "";
+                if (badge) {
+                    if (rec) {
+                        badge.className = rec.status === "Verified"
+                            ? "badge badge-success px-2 py-1"
+                            : (rec.status === "Rejected" ? "badge badge-danger px-2 py-1" : "badge badge-info px-2 py-1");
+                        badge.textContent = `${rec.status} (${rec.submission_method})`;
+                    } else {
+                        badge.className = "badge badge-warning px-2 py-1";
+                        badge.textContent = "Pending Signature";
+                    }
+                }
+                renderSignedConfirmationBody(body, pollName, eligName, declText, rec);
+            },
+            error: () => {
+                body.innerHTML = `<div class="text-danger small">Could not load signed confirmation panel.</div>`;
+            }
+        });
+    }
+
+    function renderSignedConfirmationBody(body, pollName, eligName, declText, rec) {
+        const esc = frappe.utils.escape_html;
+        let existingHtml = "";
+        if (rec) {
+            const genUrl = `/api/method/consensus.api.voting.download_signed_approval_pdf?poll_name=${encodeURIComponent(pollName)}${eligName ? `&eligibility_name=${encodeURIComponent(eligName)}` : ""}&kind=generated`;
+            const upUrl = `/api/method/consensus.api.voting.download_signed_approval_pdf?poll_name=${encodeURIComponent(pollName)}${eligName ? `&eligibility_name=${encodeURIComponent(eligName)}` : ""}&kind=uploaded`;
+            existingHtml = `
+                <div class="alert alert-success border small mb-3">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap">
+                        <div>
+                            <strong>Confirmation Recorded:</strong> ${esc(rec.name)} &bull; Method: <strong>${esc(rec.submission_method)}</strong>
+                            ${rec.submitted_on ? ` &bull; ${esc(String(rec.submitted_on).slice(0, 19))}` : ""}
+                            ${rec.remarks ? `<div class="mt-1 text-dark">Remarks: ${esc(rec.remarks)}</div>` : ""}
+                        </div>
+                        <div class="mt-2 mt-sm-0 d-flex flex-wrap" style="gap:6px;">
+                            ${rec.generated_approval_pdf ? `<a href="${genUrl}" class="btn btn-sm btn-success font-weight-bold" target="_blank">📥 Download Signed PDF</a>` : ""}
+                            ${rec.uploaded_signed_pdf ? `<a href="${upUrl}" class="btn btn-sm btn-outline-success font-weight-bold" target="_blank">📥 View Uploaded PDF</a>` : ""}
+                        </div>
+                    </div>
+                    ${rec.signature_image ? `
+                        <div class="mt-2 bg-white p-2 border rounded d-inline-block">
+                            <div class="text-muted mb-1" style="font-size:11px;">Saved signature image:</div>
+                            <img src="${esc(rec.signature_image)}" alt="Saved signature" style="max-height:60px; max-width:240px;">
+                        </div>
+                    ` : ""}
+                </div>
+            `;
+        }
+
+        const isSubmitted = Boolean(
+            rec && rec.status !== "Rejected" && (rec.generated_approval_pdf || rec.uploaded_signed_pdf)
+        );
+
+        if (isSubmitted) {
+            body.innerHTML = `
+                ${existingHtml}
+                <div class="text-muted small">
+                    Your signed approval confirmation has been submitted and locked. Re-uploading is disabled.
+                </div>
+            `;
+            return;
+        }
+
+        body.innerHTML = `
+            ${existingHtml}
+            <p class="small text-muted mb-3">
+                You may submit your confirmation either by <strong>uploading a signature image</strong> (recommended — generates a clean approval PDF and signature PNG) or by <strong>downloading, printing, signing, and uploading the PDF</strong>.
+            </p>
+            <div class="bg-light border rounded p-2 small mb-3">
+                <strong>Declaration:</strong> ${esc(declText)}
+            </div>
+            <div class="mb-3">
+                <div class="btn-group btn-group-sm" role="group">
+                    <button type="button" class="btn btn-primary active" id="sc-tab-online">✍️ Option A: Upload Signature Image</button>
+                    <button type="button" class="btn btn-outline-primary" id="sc-tab-pdf">📄 Option B: Upload Signed PDF</button>
+                </div>
+            </div>
+
+            <div class="form-check mb-3">
+                <input class="form-check-input" type="checkbox" id="sc-consent-check">
+                <label class="form-check-label small font-weight-bold" for="sc-consent-check">
+                    I have read and accept the approval declaration above.
+                </label>
+            </div>
+
+            <div id="sc-panel-online">
+                <label class="small font-weight-bold mb-1 d-block">Upload a clear photo/scan of your signature (PNG/JPG):</label>
+                <div class="d-flex flex-wrap align-items-center" style="gap:8px;">
+                    <input type="file" id="sc-sig-image-input" accept="image/png,image/jpeg,image/webp" class="form-control-file form-control-sm sc-requires-consent" style="max-width:260px; opacity:0.55; cursor:not-allowed;" aria-disabled="true">
+                    <button type="button" class="btn btn-success btn-sm font-weight-bold sc-requires-consent" id="sc-btn-submit-image" style="opacity:0.55; cursor:not-allowed;" aria-disabled="true">Upload Signature &amp; Generate Approval PDF</button>
+                </div>
+            </div>
+
+            <div id="sc-panel-pdf" hidden>
+                <div class="mb-2">
+                    <button type="button" class="btn btn-primary font-weight-bold shadow-sm" id="sc-btn-dl-blank-inline" style="background:#1d4ed8; border-color:#1d4ed8; color:#fff; padding:9px 16px; font-size:14px; border-radius:6px;">
+                        📄 Step 1: Download Approval Form for Signature (PDF)
+                    </button>
+                </div>
+                <div class="small text-muted mb-2">Step 2: Print the form, sign inside the marked box in dark blue/black ink, and scan as PDF.</div>
+                <div class="d-flex flex-wrap align-items-center" style="gap:8px;">
+                    <input type="file" id="sc-pdf-input" accept="application/pdf" class="form-control-file form-control-sm sc-requires-consent" style="max-width:260px; opacity:0.55; cursor:not-allowed;" aria-disabled="true">
+                    <button type="button" class="btn btn-success btn-sm font-weight-bold sc-requires-consent" id="sc-btn-upload-pdf" style="opacity:0.55; cursor:not-allowed;" aria-disabled="true">Step 3: Upload Signed PDF</button>
+                </div>
+            </div>
+
+            <div id="sc-inline-msg" class="mt-3"></div>
+        `;
+
+        const showScMsg = (text, ok = false) => {
+            const box = $("sc-inline-msg");
+            if (box) box.innerHTML = `<div class="alert ${ok ? "alert-success" : "alert-danger"} py-2 small mb-0">${esc(text)}</div>`;
+        };
+
+        // Enable / dim browse & upload controls based on consent checkbox
+        const consentCheck = $("sc-consent-check");
+        const syncConsentState = () => {
+            const accepted = Boolean(consentCheck?.checked);
+            body.querySelectorAll(".sc-requires-consent").forEach((el) => {
+                el.style.opacity = accepted ? "1" : "0.55";
+                el.style.cursor = accepted ? "pointer" : "not-allowed";
+                el.setAttribute("aria-disabled", accepted ? "false" : "true");
+            });
+            if (accepted) {
+                const box = $("sc-inline-msg");
+                if (box && box.textContent.includes("accept the approval declaration")) {
+                    box.innerHTML = "";
+                }
+            }
+        };
+        consentCheck?.addEventListener("change", syncConsentState);
+        syncConsentState();
+
+        // Intercept file picker clicks before consent is checked so user gets a clear message
+        ["sc-sig-image-input", "sc-pdf-input"].forEach((id) => {
+            $(id)?.addEventListener("click", (e) => {
+                if (!consentCheck?.checked) {
+                    e.preventDefault();
+                    showScMsg("Please accept the approval declaration checkbox above before choosing a file.");
+                }
+            });
+        });
+
+        // Tab toggles
+        const tabOnline = $("sc-tab-online");
+        const tabPdf = $("sc-tab-pdf");
+        const panelOnline = $("sc-panel-online");
+        const panelPdf = $("sc-panel-pdf");
+        tabOnline?.addEventListener("click", () => {
+            tabOnline.classList.add("btn-primary", "active");
+            tabOnline.classList.remove("btn-outline-primary");
+            tabPdf.classList.remove("btn-primary", "active");
+            tabPdf.classList.add("btn-outline-primary");
+            panelOnline.hidden = false;
+            panelPdf.hidden = true;
+        });
+        tabPdf?.addEventListener("click", () => {
+            tabPdf.classList.add("btn-primary", "active");
+            tabPdf.classList.remove("btn-outline-primary");
+            tabOnline.classList.remove("btn-primary", "active");
+            tabOnline.classList.add("btn-outline-primary");
+            panelPdf.hidden = false;
+            panelOnline.hidden = true;
+        });
+
+        $("sc-btn-dl-blank-inline")?.addEventListener("click", () => downloadBlankApprovalPdf(pollName, eligName));
+
+        // Submit uploaded signature image
+        $("sc-btn-submit-image")?.addEventListener("click", async () => {
+            if (!$("sc-consent-check")?.checked) {
+                return showScMsg("Please accept the approval declaration checkbox first.");
+            }
+            const file = $("sc-sig-image-input")?.files?.[0];
+            if (!file) return showScMsg("Please choose a signature image file first.");
+            const btn = $("sc-btn-submit-image");
+            btn.disabled = true;
+            const reader = new FileReader();
+            reader.onload = async () => {
+                try {
+                    await call("submit_signature_confirmation", {
+                        poll_name: pollName,
+                        eligibility_name: eligName || "",
+                        method: "Image Upload",
+                        consent_accepted: 1,
+                        signature_data: reader.result,
+                    });
+                    showScMsg("Signature image saved and signed Approval PDF generated!", true);
+                    loadSignedConfirmation(pollName, eligName);
+                } catch (e) {
+                    btn.disabled = false;
+                    showScMsg(e.message || "Failed to upload signature image.");
+                }
+            };
+            reader.readAsDataURL(file);
+        });
+
+        // Upload signed PDF (Option B)
+        $("sc-btn-upload-pdf")?.addEventListener("click", async () => {
+            if (!$("sc-consent-check")?.checked) {
+                return showScMsg("Please accept the approval declaration checkbox first.");
+            }
+            const file = $("sc-pdf-input")?.files?.[0];
+            if (!file) return showScMsg("Please select a signed PDF file to upload.");
+            const btn = $("sc-btn-upload-pdf");
+            btn.disabled = true;
+            try {
+                const fd = new FormData();
+                fd.append("file", file);
+                fd.append("poll_name", pollName);
+                fd.append("eligibility_name", eligName || "");
+                fd.append("consent_accepted", "1");
+                const resp = await fetch("/api/method/consensus.api.voting.upload_signed_approval_pdf", {
+                    method: "POST",
+                    headers: { "X-Frappe-CSRF-Token": frappe.csrf_token },
+                    body: fd,
+                });
+                const json = await resp.json();
+                if (!resp.ok || json.exc) {
+                    throw new Error(json._server_messages ? JSON.parse(JSON.parse(json._server_messages)[0]).message : "Upload failed.");
+                }
+                showScMsg("Signed PDF uploaded successfully!", true);
+                loadSignedConfirmation(pollName, eligName);
+            } catch (e) {
+                btn.disabled = false;
+                showScMsg(e.message || "Failed to upload signed PDF.");
+            }
+        });
     }
 
     async function downloadReceiptPdf(pollName, key, eligName) {
