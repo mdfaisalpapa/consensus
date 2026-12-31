@@ -934,6 +934,7 @@
             callback: (r) => {
                 const data = r.message || {};
                 const rec = data.confirmation;
+                const canReset = Boolean(data.can_reset);
                 const declText = data.declaration_text || "";
                 if (badge) {
                     if (rec) {
@@ -946,7 +947,7 @@
                         badge.textContent = "Pending Signature";
                     }
                 }
-                renderSignedConfirmationBody(body, pollName, eligName, declText, rec);
+                renderSignedConfirmationBody(body, pollName, eligName, declText, rec, canReset);
             },
             error: () => {
                 body.innerHTML = `<div class="text-danger small">Could not load signed confirmation panel.</div>`;
@@ -954,7 +955,7 @@
         });
     }
 
-    function renderSignedConfirmationBody(body, pollName, eligName, declText, rec) {
+    function renderSignedConfirmationBody(body, pollName, eligName, declText, rec, canReset = false) {
         const esc = frappe.utils.escape_html;
         let existingHtml = "";
         if (rec) {
@@ -990,10 +991,42 @@
         if (isSubmitted) {
             body.innerHTML = `
                 ${existingHtml}
-                <div class="text-muted small">
-                    Your signed approval confirmation has been submitted and locked. Re-uploading is disabled.
+                <div class="d-flex justify-content-between align-items-center flex-wrap" style="gap:8px;">
+                    <div class="text-muted small">
+                        ${canReset
+                            ? "Need to replace your signature or uploaded form? Reset it to upload a fresh copy."
+                            : "Your signed approval confirmation has been verified and locked."}
+                    </div>
+                    ${canReset ? `
+                        <button type="button" class="btn btn-outline-danger btn-sm font-weight-bold" id="sc-btn-reset">
+                            🔄 Reset Signature / Form
+                        </button>
+                    ` : ""}
                 </div>
+                <div id="sc-inline-msg" class="mt-3"></div>
             `;
+            $("sc-btn-reset")?.addEventListener("click", async () => {
+                const confirmed = window.confirm(
+                    "Reset your uploaded signature and approval form?\n\n" +
+                    "You will be able to upload a fresh signature or signed PDF."
+                );
+                if (!confirmed) return;
+                const btn = $("sc-btn-reset");
+                btn.disabled = true;
+                try {
+                    await call("reset_signed_confirmation", {
+                        poll_name: pollName,
+                        eligibility_name: eligName || "",
+                    });
+                    loadSignedConfirmation(pollName, eligName);
+                } catch (e) {
+                    btn.disabled = false;
+                    const box = $("sc-inline-msg");
+                    if (box) {
+                        box.innerHTML = `<div class="alert alert-danger py-2 small mb-0">${esc(e.message || "Failed to reset signature/form.")}</div>`;
+                    }
+                }
+            });
             return;
         }
 

@@ -384,11 +384,18 @@ def get_confirmation_status(poll_name: str, eligibility_name: str | None = None)
         ],
         as_dict=True,
     )
+    has_active_submission = bool(
+        rec and (rec.generated_approval_pdf or rec.uploaded_signed_pdf or rec.signature_image)
+    )
+    can_reset = bool(
+        has_active_submission and rec.status != "Verified"
+    )
     return {
         "enabled": enabled,
         "eligible_for_confirmation": eligible_for_confirmation,
         "declaration_text": _get_declaration_text(poll),
-        "confirmation": rec,
+        "confirmation": rec if has_active_submission else None,
+        "can_reset": can_reset,
     }
 
 
@@ -548,6 +555,87 @@ def upload_signed_pdf(poll_name: str, eligibility_name: str | None = None, conse
         "generated_approval_pdf": doc.generated_approval_pdf,
         "uploaded_signed_pdf": doc.uploaded_signed_pdf,
         "signature_extracted": bool(extracted),
+    }
+
+
+def reset_confirmation(
+    poll_name: str,
+    eligibility_name: str | None = None,
+    reason: str | None = None,
+):
+    """Reset the active uploaded signature/form so the owner can upload a fresh one.
+
+    The previous signature image and PDFs are retained as private File attachments
+    and recorded in the document Version/Comment audit log, while cleared from the
+    active fields so only the latest submission is displayed to the owner/voter.
+    """
+    eligibility = _get_voter_eligibility(poll_name, eligibility_name)
+    poll = frappe.get_doc("Consensus Poll", poll_name)
+    if poll.ballot_privacy != "Open Ballot (Roll-Call)" or not getattr(poll, "enable_signed_confirmation", 0):
+        frappe.throw("Signed approval confirmation is not enabled for this poll.")
+
+    _require_approval_vote(poll.name, eligibility.name)
+
+    existing_name = frappe.db.get_value(
+        "Consensus Signed Confirmation",
+        {"poll": poll.name, "eligibility": eligibility.name},
+        "name",
+    )
+    if not existing_name:
+        frappe.throw("No signed approval confirmation found to reset.")
+
+    doc = frappe.get_doc("Consensus Signed Confirmation", existing_name)
+    if doc.status == "Verified":
+        frappe.throw(
+            "This signed approval confirmation has been verified and cannot be reset. "
+            "Please contact the committee administrator."
+        )
+
+    old_sig = doc.signature_image
+    old_gen_pdf = doc.generated_approval_pdf
+    old_up_pdf = doc.uploaded_signed_pdf
+    if not (old_sig or old_gen_pdf or old_up_pdf):
+        frappe.throw("There is no uploaded signature or form to reset.")
+
+    old_status = doc.status
+    old_method = doc.submission_method
+    old_submitted_by = doc.submitted_by
+    old_submitted_on = doc.submitted_on
+    now = now_datetime()
+
+    # Clear active fields so the owner can upload a fresh signature/form.
+    # Old File records are intentionally kept attached for the audit log.
+    doc.signature_image = None
+    doc.generated_approval_pdf = None
+    doc.uploaded_signed_pdf = None
+    doc.consent_accepted = 0
+    doc.consent_accepted_on = None
+    doc.status = "Submitted"
+    doc.save(ignore_permissions=True)
+
+    log_parts = [
+        f"<strong>Signed approval confirmation reset</strong> by {escape(str(frappe.session.user))} on {now}.",
+        f"Previous status: {escape(str(old_status or ''))} | Method: {escape(str(old_method or ''))}",
+    ]
+    if old_submitted_by or old_submitted_on:
+        log_parts.append(
+            f"Previously submitted by {escape(str(old_submitted_by or ''))} on {escape(str(old_submitted_on or ''))}."
+        )
+    if old_sig:
+        log_parts.append(f"Retained signature image: <code>{escape(str(old_sig))}</code>")
+    if old_gen_pdf:
+        log_parts.append(f"Retained generated PDF: <code>{escape(str(old_gen_pdf))}</code>")
+    if old_up_pdf:
+        log_parts.append(f"Retained uploaded PDF: <code>{escape(str(old_up_pdf))}</code>")
+    if reason and reason.strip():
+        log_parts.append(f"Reason: {escape(reason.strip())}")
+
+    doc.add_comment("Info", "<br>".join(log_parts))
+
+    return {
+        "success": True,
+        "name": doc.name,
+        "status": "Pending",
     }
 
 

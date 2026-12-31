@@ -641,6 +641,16 @@ def upload_signed_approval_pdf(poll_name, eligibility_name=None, consent_accepte
     )
 
 
+@frappe.whitelist(methods=["POST"])
+def reset_signed_confirmation(poll_name, eligibility_name=None, reason=None):
+    from consensus.services.signed_confirmation import reset_confirmation
+    return reset_confirmation(
+        poll_name,
+        eligibility_name=eligibility_name,
+        reason=reason,
+    )
+
+
 @frappe.whitelist(methods=["GET", "POST"])
 def download_signed_approval_pdf(poll_name, eligibility_name=None, kind="generated"):
     from consensus.services.signed_confirmation import download_my_confirmation_pdf
