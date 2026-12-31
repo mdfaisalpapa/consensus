@@ -528,6 +528,19 @@ def get_poll_turnout(poll_name):
 @frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
 def get_ballot_canonical_text(poll_name, receipt_code):
     import json
+    req = getattr(frappe.local, "request", None)
+    if req:
+        ip = (
+            (frappe.get_request_header("CF-Connecting-IP") or "").strip()
+            or (frappe.get_request_header("X-Forwarded-For") or "").split(",")[0].strip()
+            or getattr(req, "remote_addr", "unknown")
+        )
+        cache_key = f"consensus_rl:ballot_canon:{ip}"
+        count = int(frappe.cache().get_value(cache_key) or 0)
+        if count >= 30:
+            frappe.throw("Too many requests. Please try again later.", frappe.ValidationError)
+        frappe.cache().set_value(cache_key, count + 1, expires_in_sec=60)
+
     ballot = frappe.db.get_value(
         "Consensus Ballot",
         {"poll": poll_name, "receipt_code": receipt_code, "superseded": 0},
