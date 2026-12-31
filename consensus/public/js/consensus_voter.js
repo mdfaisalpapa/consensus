@@ -520,11 +520,6 @@
                                 <button type="button" id="btn-download-receipt-live" class="btn btn-outline-success font-weight-bold">
                                     📥 Download Cryptographically Signed Receipt (PDF)
                                 </button>
-                                ${showSignedConfirmation ? `
-                                    <button type="button" id="btn-download-blank-approval" class="btn btn-primary font-weight-bold shadow-sm" style="background:#1d4ed8; border-color:#1d4ed8; color:#fff; padding:10px 18px; font-size:14.5px; border-radius:6px;">
-                                        📄 Download Approval Form for Signature (PDF)
-                                    </button>
-                                ` : ""}
                             </div>
                             ${isOpenBallot ? `
                                 <div class="alert alert-info border small mb-0">
@@ -905,10 +900,6 @@
         }
 
         // Signed Approval Confirmation (Option A + Option B)
-        const blankApprovalBtn = $("btn-download-blank-approval");
-        if (blankApprovalBtn) {
-            blankApprovalBtn.addEventListener("click", () => downloadBlankApprovalPdf(poll.poll, state.activeEligibility?.name));
-        }
         if ($("signed-confirmation-card")) {
             loadSignedConfirmation(poll.poll, state.activeEligibility?.name);
         }

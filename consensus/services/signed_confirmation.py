@@ -330,10 +330,6 @@ def _make_approval_pdf(poll, eligibility, signature_png: bytes | None = None, co
             anchor="c",
             mask="auto",
         )
-    else:
-        c.setFont("Helvetica", 8.5)
-        c.setFillColor(colors.HexColor("#94a3b8"))
-        c.drawCentredString(bx + bw / 2, by + bh / 2 - 2, "Sign clearly inside this box")
 
     c.setFont("Helvetica-Bold", 9)
     c.setFillColor(colors.HexColor("#0f172a"))
